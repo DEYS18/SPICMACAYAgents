@@ -114,7 +114,7 @@ class ProgramDraft:
                   'chapter': None, 'notes': None, 'payment_required': payment_required,
                   'audience_default': audience_default, 'main_artist': None, 'accompanying': [], 'events': [],
                   'coordinators': [], 'recipe': {'apr': True, 'poster': False, 'payment_request': False, 'guidelines': False},
-                  'outputs': {}, 'rev': 0}
+                  'asked': [], 'skipped': [], 'outputs': {}, 'rev': 0}
         if data:
             self.d.update(copy.deepcopy(data))
 
@@ -161,11 +161,40 @@ class ProgramDraft:
             notes.append('A single program has one event; with several, Virasat or circuit fits better.')
         return {'notes': notes}
 
-    def set_recipe(self, recipe: dict):
+    def set_recipe(self, recipe: dict, track=False):
+        """Record the outputs wanted. With track=True (the coordinator's own words, or a card they tapped) the order they
+        asked in is kept too: what was asked first is delivered first (see app/agents/outputs_plan.py). Ticking a box in the
+        Details drawer only changes the recipe."""
+        recipe = recipe or {}
+        asked = self.d.setdefault('asked', [])
+        if track and not asked and 'apr' not in recipe and any(recipe.get(k) for k in OUTPUT_KEYS if k != 'apr'):
+            self.d['recipe']['apr'] = False                # the APR was only the default: they asked for something else first
         for k in OUTPUT_KEYS:
-            if k in (recipe or {}):
-                self.d['recipe'][k] = bool(recipe[k])
+            if k not in recipe:
+                continue
+            self.d['recipe'][k] = bool(recipe[k])
+            if recipe[k]:
+                skipped = self.d.setdefault('skipped', [])
+                if k in skipped:
+                    skipped.remove(k)
+                if track and k not in asked:
+                    asked.append(k)
+            elif k in asked:
+                asked.remove(k)
         self.bump()
+
+    def skip_output(self, key):
+        """The coordinator said no to a follow-up offer: it is not asked about again."""
+        if key not in OUTPUT_KEYS:
+            return False
+        skipped = self.d.setdefault('skipped', [])
+        if key not in skipped:
+            skipped.append(key)
+        self.d['recipe'][key] = False
+        if key in self.d.get('asked', []):
+            self.d['asked'].remove(key)
+        self.bump()
+        return True
 
     # ── events ───────────────────────────────────────────────────────────────
     def _apply_event(self, ev, fields):

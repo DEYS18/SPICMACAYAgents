@@ -142,12 +142,26 @@ def _coordinator_ids(es, event_data, uid):
     return ','.join(ids) or None
 
 
+def _insert(db, table, sql, params):
+    """execute_query(INSERT, commit) that also copes with a table whose id has no AUTO_INCREMENT (MAX(id)+1 then)."""
+    from app.models.database import id_is_auto, with_id
+    if not id_is_auto(db, table):
+        row = db.fetch_one(f'SELECT COALESCE(MAX(id), 0) + 1 AS n FROM {table}')
+        new_id = int((row or {}).get('n') or 1)
+        res = db.execute_query(*with_id(sql, params, new_id), commit=True)
+        if isinstance(res, dict) and res.get('success'):
+            res['lastrowid'] = new_id
+        return res
+    return db.execute_query(sql, params, commit=True)
+
+
 def _custom_apr(es, s, type_id, group, ids, event_data, uid):
-    res = es.db.execute_query(
+    res = _insert(
+        es.db, 'custom_apr',
         'INSERT INTO custom_apr (coordinators_id, event_series, eventgroup, event_id, additional_message, created_by, dt_created, '
         "del, final_submit, added_by) VALUES (%s,%s,%s,%s,%s,%s,%s,0,1,'event_list')",
         (_coordinator_ids(es, event_data, uid), type_id, str(group), ids, event_data.get('notes') or event_data.get('additional_message') or None,
-         str(uid) if str(uid or '').isdigit() else None, date.today().isoformat()), commit=True)
+         str(uid) if str(uid or '').isdigit() else None, date.today().isoformat()))
     if isinstance(res, dict) and res.get('success') and res.get('lastrowid'):
         return str(res['lastrowid'])
     logger.warning('Portal APR record not written: %s', (res or {}).get('error') if isinstance(res, dict) else res)
@@ -184,15 +198,15 @@ def portal_group(es, event_ids, event_data):
         first = rows[0] if rows else {}
         title = event_data.get('program_title') or event_data.get('title') or first.get('title') or ptype.title()
         done = bool(days) and all(d <= date.today().isoformat() for d in days)
-        res = es.db.execute_query(
+        res = _insert(
+            es.db, 'event_series',
             'INSERT INTO event_series (event_type, title, start_date, end_date, event_time, end_time, state, city, summary, added_date, '
             'added_by, status, institution, event_id, event_status, budget, poww, amount_paid, partially_amt) '
             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,%s,%s,%s,%s,0,'',0)",
             (type_id, title, days[0] if days else None, days[-1] if days else None, first.get('event_time') or '', first.get('end_time') or '',
              first.get('state') or '', ', '.join(dict.fromkeys(r.get('city') for r in rows if r.get('city'))),
              f'{len(event_ids)} events filed through the APR Assistant', date.today().isoformat(), str(uid or '')[:50],
-             ', '.join(p for p in places if p), ids, 'Completed' if done else 'Pending', sum(float(r.get('budget') or 0) for r in rows)),
-            commit=True)
+             ', '.join(p for p in places if p), ids, 'Completed' if done else 'Pending', sum(float(r.get('budget') or 0) for r in rows)))
         series_id = res.get('lastrowid') if isinstance(res, dict) and res.get('success') else None
         if series_id:
             es.db.execute_query(f'UPDATE event_list SET added_from = %s WHERE id IN ({marks})', (series_id, *event_ids), commit=True)

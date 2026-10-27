@@ -33,6 +33,32 @@ def latin1_params(query, params):
     return {k: fix(v) for k, v in params.items()} if isinstance(params, dict) else tuple(fix(v) for v in params)
 
 
+def id_is_auto(db, table):
+    """Whether `table`.id generates itself. The portal's copies differ: on some the id column has no AUTO_INCREMENT and no
+    default, and an INSERT without an id then fails with "Field 'id' doesn't have a default value" (the previous version
+    worked around it with MAX(id)+1). The portal database in use has none, so ids are assigned as MAX(id)+1 unless the
+    database positively reports AUTO_INCREMENT (an explicit id is valid on either kind of table). The answer is cached."""
+    cache = db.__dict__.setdefault('_id_auto', {})
+    if table not in cache:
+        try:
+            rows = db.fetch_all("SELECT EXTRA AS extra FROM information_schema.COLUMNS "
+                                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'id'", (table,))
+        except Exception as e:
+            logger.info('Could not read the id column of %s (%s); assigning ids as MAX(id)+1', table, e)
+            return False
+        if not rows:
+            return False
+        cache[table] = 'auto_increment' in str(rows[0].get('extra') or rows[0].get('EXTRA') or '').lower()
+        if not cache[table]:
+            logger.warning('%s.id has no AUTO_INCREMENT; ids are assigned as MAX(id)+1', table)
+    return cache[table]
+
+
+def with_id(sql, params, new_id):
+    """The same single-row INSERT, with an explicit leading id column and value."""
+    return sql.replace('(', '(id, ', 1).replace(' VALUES (', ' VALUES (%s,', 1), (new_id, *params)
+
+
 class _Latin1Cursor:
     """A cursor whose writes to the portal's latin1 tables are made latin1-safe."""
     def __init__(self, cur):

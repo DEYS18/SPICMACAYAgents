@@ -5,6 +5,8 @@ import re
 import textwrap
 from datetime import date
 
+from app.agents import outputs_plan
+
 LANGUAGE_HINTS = {
     'auto': "Reply in the language the coordinator uses (Hindi, English, Hinglish, Marathi, Tamil, Bengali...) and switch when they switch.",
     'en': 'Reply in English.', 'hi': 'Reply in Hindi (Devanagari), keeping names, institutions and terms like APR in English.',
@@ -29,6 +31,7 @@ HOW TO TALK
 PROGRAMS
 - A PROGRAM is the whole booking; it contains one or more EVENTS (one session at one institution on one date). Single: one event. Virasat: several events at ONE institution, often with different artists (Mini Virasat too). Circuit: the same main artist visiting SEVERAL institutions. Work out the type from what they tell you; ask only if it is genuinely unclear. Say "Artist Payment Request (APR)" in full the first time.
 - Most coordinators want an APR. Other outputs are optional and independent (OUTPUTS WANTED); offer them lightly, never push.
+- But what the coordinator asks for FIRST comes first. If they open by asking for a poster, a Request for Payment or the pre-event guidelines, give them exactly that before anything else, and only then offer the APR and the rest, one question at a time (WHAT TO DELIVER FIRST appears below when it applies).
 
 BEHIND THE SCENES (always)
 - The DRAFT below is the source of truth; the coordinator can open it under "Details". Record things with tools as soon as you hear them; several tool calls in one turn are normal.
@@ -59,7 +62,7 @@ HOUSE RULES (set by administrators):
 DRAFT:
 {draft}
 
-STILL NEEDED BEFORE FILING (ask about these naturally, most important first, never as a list):
+STILL NEEDED {needed_for} (ask about these naturally, most important first, never as a list):
 {missing}
 {batch}"""
 
@@ -99,6 +102,13 @@ INTENT FIRST
   becomes clear.
 - When one output is done, offer the natural next one once, in a sentence (the screen also shows it as a small button), then
   follow their lead.
+- DELIVER WHAT WAS ASKED FIRST. A request to MAKE a poster, to send a Request for Payment or to send the pre-event guidelines is
+  not a request for an APR. As soon as it is clear, call set_outputs with only what they asked (for a poster: poster true and
+  apr false), collect the program details the usual way (every question you normally ask stays), give them what they asked for,
+  and only then offer the rest, one at a time and in this order: the APR; the pre-event guidelines (only when the program is
+  still ahead); the Request for Payment. Ask each once; if they say no, call skip_output and move on. WHAT TO DELIVER FIRST
+  (below) tells you the current step. A poster UPLOADED for reading is different: read it to fill in the program and carry on
+  towards its APR as before.
 
 TOOLS (the playbook names the original tools; use these instead)
 - search_artists: find_artist (pass role "main" or "accompanying" when known). search_institutions: find_institution.
@@ -138,7 +148,8 @@ def system_prompt(services, state, registry) -> str:
     who = filer.get('name') or user.get('name') or user.get('email') or \
         'not signed in: ask their name once, then use find_coordinator and add_coordinator with role "filer"'
     issues = sorted(d.issues(), key=lambda i: i['severity'] != 'required')
-    missing = '\n'.join(f"- [{i['severity']}] {i['message']}" for i in issues[:10]) or '- nothing: ready for review'
+    pl = outputs_plan.plan(services, d)
+    missing, needed_for = _still_needed(pl, issues)
     skills = ', '.join(sk['title'] for sk in registry.describe(services) if sk['enabled'] and not sk['core'])
     recipe = ', '.join(k.replace('_', ' ') for k, v in d.d['recipe'].items() if v) or \
         'not said yet: work it out from the conversation (usually an APR); ask only if it is unclear'
@@ -146,8 +157,8 @@ def system_prompt(services, state, registry) -> str:
                        language=LANGUAGE_HINTS.get(state.language or 'auto', LANGUAGE_HINTS['auto']),
                        today=date.today().strftime('%A %d %B %Y'), user=who, recipe=recipe, skills=skills or 'none',
                        house_rules=house.get('body') or '-',
-                       draft=json.dumps(d.compact(), ensure_ascii=False, default=str)[:7000], missing=missing,
-                       batch=_modules_text(services) + _batch_text(state))
+                       draft=json.dumps(d.compact(), ensure_ascii=False, default=str)[:7000], missing=missing, needed_for=needed_for,
+                       batch=_modules_text(services) + _batch_text(state) + outputs_plan.prompt_text(d, pl))
     playbook = original_playbook() if services.setting('assistant.original_playbook', True) else ''
     if not playbook:
         return CORE.format(**values)
@@ -155,6 +166,20 @@ def system_prompt(services, state, registry) -> str:
     live = CORE[CORE.index('LANGUAGE: {language}'):]
     face = FACE if services.setting('assistant.show_face', True) else ''
     return playbook + MERGED + face + '\n' + behind.format(**values) + '\n' + live.format(**values)
+
+
+def _lines(items, none):
+    return '\n'.join(f"- [{i['severity']}] {i['message']}" for i in items[:10]) or none
+
+
+def _still_needed(pl, issues):
+    """The 'still needed' list and what it is needed for: the APR by default, else what the coordinator asked for first."""
+    if pl and pl['stage'] == 'deliver' and pl['output'] != 'apr':
+        items = sorted(pl['needs'], key=lambda i: i['severity'] != 'required')
+        return _lines(items, '- nothing: go ahead and make it now'), 'FOR ' + outputs_plan.LABEL[pl['output']].upper()
+    if pl and pl['stage'] != 'deliver':
+        return '- nothing more for now', 'NOW'
+    return _lines(issues, '- nothing: ready for review'), 'BEFORE FILING'
 
 
 def _modules_text(services):
@@ -233,6 +258,9 @@ def greeting(lang, services=None, name=None, now=None):
 
 
 RECIPES = [
+    {'key': 'apr', 'skill': 'apr', 'recipe': {'apr': True},
+     'label': {'en': 'Create an APR', 'hi': 'APR बनाएँ'}, 'hint': {'en': 'Register a program and file its APR', 'hi': 'कार्यक्रम दर्ज करें और APR बनाएँ'},
+     'message': {'en': 'I want to create a new APR.', 'hi': 'मुझे नया APR बनाना है।'}},
     {'key': 'apr_single', 'skill': 'apr', 'program_type': 'single', 'recipe': {'apr': True},
      'label': {'en': 'File an APR', 'hi': 'APR बनाएँ'}, 'hint': {'en': 'One program at one institution', 'hi': 'एक संस्थान में एक कार्यक्रम'},
      'message': {'en': 'I want to file an APR for a single program.', 'hi': 'मुझे एक कार्यक्रम का APR बनाना है।'}},
@@ -261,29 +289,56 @@ def _t(d, lang):
     return d.get('hi' if lang in ('hi', 'mr') else 'en') or d['en']
 
 
+# The cards on a new conversation: the same prompts the original screen offered (create an APR, make or upload a poster, several
+# posters at once, information) plus the quick actions it had (Request for Payment, guidelines, pending payments, programs).
+# kind: 'recipe' starts that kind of conversation (the output asked for comes first), 'attach' opens a file picker, 'message' asks.
 STARTERS = [
-    {'key': 'poster', 'kind': 'attach', 'attach': 'poster', 'skill': None,
-     'label': {'en': 'Upload a poster', 'hi': 'पोस्टर अपलोड करें', 'hinglish': 'Poster upload karein'}},
-    {'key': 'batch', 'kind': 'attach', 'attach': 'posters_batch', 'skill': 'batch',
-     'label': {'en': 'Several posters at once', 'hi': 'कई पोस्टर एक साथ', 'hinglish': 'Kai posters ek saath'}},
-    {'key': 'pending', 'kind': 'message', 'skill': 'lookups', 'label': {'en': 'Pending payments', 'hi': 'बकाया भुगतान', 'hinglish': 'Pending payments'},
+    {'key': 'apr', 'kind': 'recipe', 'skill': 'apr', 'icon': 'apr',
+     'label': {'en': 'Create an APR', 'hi': 'APR बनाएँ', 'hinglish': 'APR banayein'},
+     'hint': {'en': 'Register a program and file its Artist Payment Request', 'hi': 'कार्यक्रम दर्ज करें और APR बनाएँ'}},
+    {'key': 'poster', 'kind': 'recipe', 'skill': 'posters', 'icon': 'palette',
+     'label': {'en': 'Make a poster', 'hi': 'पोस्टर बनाएँ', 'hinglish': 'Poster banayein'},
+     'hint': {'en': "I'll design a SPIC MACAY poster for you to download. The APR can follow", 'hi': 'मैं स्पिक मैके पोस्टर बनाऊँगी। APR बाद में'}},
+    {'key': 'poster_upload', 'kind': 'attach', 'attach': 'poster', 'skill': None, 'icon': 'image',
+     'label': {'en': 'Upload a poster', 'hi': 'पोस्टर अपलोड करें', 'hinglish': 'Poster upload karein'},
+     'hint': {'en': "I'll read the date, artist and venue from it", 'hi': 'तारीख, कलाकार और स्थान मैं पढ़ लूँगी'}},
+    {'key': 'rfp', 'kind': 'recipe', 'skill': 'payment_requests', 'icon': 'rupee',
+     'label': {'en': 'Request for Payment', 'hi': 'Request for Payment', 'hinglish': 'Request for Payment'},
+     'hint': {'en': 'The invoice email to the host institution', 'hi': 'संस्थान को भुगतान का अनुरोध'}},
+    {'key': 'guidelines', 'kind': 'recipe', 'skill': 'guidelines', 'icon': 'checklist',
+     'label': {'en': 'Pre-event guidelines', 'hi': 'कार्यक्रम से पहले के दिशानिर्देश', 'hinglish': 'Pre-event guidelines'},
+     'hint': {'en': 'The SOP email for an upcoming program', 'hi': 'आने वाले कार्यक्रम के लिए'}},
+    {'key': 'batch', 'kind': 'attach', 'attach': 'posters_batch', 'skill': 'batch', 'icon': 'layers', 'new': True,
+     'label': {'en': 'Several posters at once', 'hi': 'कई पोस्टर एक साथ', 'hinglish': 'Kai posters ek saath'},
+     'hint': {'en': 'Forgot to file after each program? File their APRs together', 'hi': 'कई पुराने कार्यक्रमों के APR एक साथ'}},
+    {'key': 'pending', 'kind': 'message', 'skill': 'lookups', 'icon': 'hourglass',
+     'label': {'en': 'Pending payments', 'hi': 'बकाया भुगतान', 'hinglish': 'Pending payments'},
+     'hint': {'en': 'Programs still waiting for payment', 'hi': 'जिनका भुगतान बाकी है'},
      'message': {'en': 'Which programs still have payments pending?', 'hi': 'किन कार्यक्रमों का भुगतान अभी बाकी है?',
                  'hinglish': 'Kaun se programs ka payment abhi pending hai?'}},
-    {'key': 'upcoming', 'kind': 'message', 'skill': 'lookups', 'label': {'en': 'Upcoming programs', 'hi': 'आने वाले कार्यक्रम', 'hinglish': 'Upcoming programs'},
+    {'key': 'upcoming', 'kind': 'message', 'skill': 'lookups', 'icon': 'calendar',
+     'label': {'en': 'Upcoming programs', 'hi': 'आने वाले कार्यक्रम', 'hinglish': 'Upcoming programs'},
+     'hint': {'en': 'What is coming up', 'hi': 'आगे क्या है'},
      'message': {'en': 'Show me the upcoming programs.', 'hi': 'आने वाले कार्यक्रम दिखाइए।', 'hinglish': 'Upcoming programs dikhaiye.'}},
-    {'key': 'about', 'kind': 'message', 'skill': 'knowledge', 'label': {'en': 'About SPIC MACAY', 'hi': 'स्पिक मैके के बारे में', 'hinglish': 'SPIC MACAY ke baare mein'},
+    {'key': 'about', 'kind': 'message', 'skill': 'knowledge', 'icon': 'info',
+     'label': {'en': 'About SPIC MACAY', 'hi': 'स्पिक मैके के बारे में', 'hinglish': 'SPIC MACAY ke baare mein'},
+     'hint': {'en': 'Ask about the movement, programs and more', 'hi': 'आंदोलन और कार्यक्रमों के बारे में पूछें'},
      'message': {'en': 'Tell me about SPIC MACAY.', 'hi': 'स्पिक मैके के बारे में बताइए।', 'hinglish': 'SPIC MACAY ke baare mein bataiye.'}},
 ]
 
 
 def recipes(lang, services):
-    """The small starter suggestions on a new conversation."""
-    keys = {sk['key'] for sk in services.registry.describe(services) if sk['enabled']}
+    """The cards on a new conversation (a card whose skill an administrator switched off is left out)."""
+    described = services.registry.describe(services)
+    keys = {sk['key'] for sk in described if sk['enabled']}
+    known = {sk['key'] for sk in described}
     out = []
     for st in STARTERS:
-        if not st['skill'] or st['skill'] in keys or not any(sk['key'] == st['skill'] for sk in services.registry.describe(services)):
-            out.append({'key': st['key'], 'kind': st['kind'], 'label': _t(st['label'], lang), 'attach': st.get('attach'),
-                        'message': _t(st['message'], lang) if st.get('message') else None})
+        if st['skill'] and st['skill'] in known and st['skill'] not in keys:
+            continue
+        out.append({'key': st['key'], 'kind': st['kind'], 'label': _t(st['label'], lang), 'hint': _t(st['hint'], lang),
+                    'icon': st.get('icon'), 'new': bool(st.get('new')), 'attach': st.get('attach'),
+                    'message': _t(st['message'], lang) if st.get('message') else None})
     return out
 
 
@@ -300,7 +355,11 @@ CHIP_TEXT = {
     'circuit': ('Circuit (many institutions)', 'सर्किट (कई संस्थान)'), 'review': ('Review and file the APR', 'जाँचें और APR दाखिल करें'),
     'poster': ('Make a poster', 'पोस्टर बनाएँ'), 'payment_request': ('Send Request for Payment', 'Request for Payment भेजें'),
     'guidelines': ('Send pre-event guidelines', 'दिशानिर्देश भेजें'), 'preview': ('Preview the APR PDF', 'APR PDF देखें'),
+    'yes_apr': ('Yes, file the APR too', 'हाँ, APR भी बनाएँ'), 'yes_guidelines': ('Yes, email the guidelines', 'हाँ, दिशानिर्देश भेजें'),
+    'yes_payment_request': ('Yes, send the Request for Payment', 'हाँ, Request for Payment भेजें'), 'not_now': ('Not now', 'अभी नहीं'),
 }
+OFFER_VALUE = {'yes_apr': 'Yes, please file the APR too.', 'yes_guidelines': 'Yes, please email the guidelines to the institution.',
+               'yes_payment_request': 'Yes, please send the Request for Payment.', 'not_now': 'No thanks, not now.'}
 
 
 def suggestions(services, state):
@@ -310,6 +369,11 @@ def suggestions(services, state):
     def chip(key, value=None):
         en, hin = CHIP_TEXT[key]
         return {'label': hin if hi else en, 'value': value or en}
+    pl = outputs_plan.plan(services, state.draft)
+    if pl:                                          # something other than the APR was asked for first
+        if pl['stage'] != 'offer':
+            return []
+        return [chip('yes_' + pl['output'], OFFER_VALUE['yes_' + pl['output']]), chip('not_now', OFFER_VALUE['not_now'])]
     started = bool(d['events'] or d.get('main_artist') or d.get('module'))
     if started and d['recipe'].get('apr') and not d['program_type'] and not d['outputs'].get('apr'):
         return [chip('single'), chip('virasat'), chip('circuit')]

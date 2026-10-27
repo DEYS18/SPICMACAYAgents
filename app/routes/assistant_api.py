@@ -208,7 +208,7 @@ def action():
             rec = prompts.recipe_by_key(p.get('key'))
             if not rec:
                 return jsonify({'error': 'Unknown option'}), 400
-            st.draft.set_recipe(rec['recipe'])
+            st.draft.set_recipe(rec['recipe'], track=True)
             if rec.get('program_type'):
                 st.draft.set_program({'program_type': rec['program_type']})
             return _finish(st, s.orchestrator.run_turn(st, prompts.recipe_message(rec, st.language), actor=_actor()))

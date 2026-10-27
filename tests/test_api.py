@@ -41,7 +41,8 @@ class ApiTests(unittest.TestCase):
     def test_start_in_hindi(self):
         j = self.c.post('/api/assistant/start', json={'language': 'hi'}).get_json()
         self.assertIn('नमस्कार', j['reply'])
-        self.assertEqual([r['key'] for r in j['recipes']], ['poster', 'batch', 'pending', 'upcoming', 'about'])
+        self.assertEqual([r['key'] for r in j['recipes']], ['apr', 'poster', 'poster_upload', 'rfp', 'guidelines', 'batch', 'pending', 'upcoming', 'about'])
+        self.assertEqual(j['recipes'][1]['label'], 'पोस्टर बनाएँ')
         self.assertTrue(j['welcome']['title'].startswith('नमस्कार'))
 
     def test_chat_to_filed_apr_and_private_download(self):

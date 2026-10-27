@@ -339,6 +339,25 @@ body.is-empty .conversation::after { content: ""; flex: 0 0 12vh; }
 .welcome h2 { margin: 0 0 10px; font: 400 clamp(30px, 4.6vw, 42px)/1.15 var(--head); color: var(--kumkum); }
 .welcome p { margin: 0 auto; max-width: 560px; font-size: 17px; color: var(--mitti); }
 
+/* the cards on a new conversation: the prompts of the original screen (APR, posters, Request for Payment, guidelines, ...) */
+.start-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; max-width: 780px; margin: 22px auto 0; text-align: left; }
+.start-card { display: grid; grid-template-columns: 38px minmax(0, 1fr); column-gap: 11px; align-items: start; text-align: left; font: inherit;
+              border: 1.5px solid var(--line); background: var(--page); color: var(--kajal); border-radius: 14px; padding: 12px 13px; cursor: pointer;
+              transition: border-color .15s ease, background .15s ease, transform .15s ease; }
+.start-card:hover, .start-card:focus-visible { border-color: var(--haldi); background: var(--kesar); transform: translateY(-1px); outline: none; }
+.start-card .sc-ic { grid-row: 1 / span 2; width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; color: var(--sindoor); background: var(--panel); }
+.start-card .sc-t { font-weight: 600; font-size: 15.5px; line-height: 1.25; align-self: center; }
+.start-card .sc-h { grid-column: 2; font-size: 13px; line-height: 1.35; color: var(--mitti); margin-top: 2px; }
+.sc-new { font-style: normal; font-size: 11px; font-weight: 700; background: var(--sindoor); color: #fff; padding: 1px 7px; border-radius: 999px; margin-left: 6px; vertical-align: 1px; }
+body.is-empty .conversation { overflow-y: auto; justify-content: safe center; }
+@media (max-width: 760px) { .start-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) {
+  .start-cards { gap: 8px; margin-top: 16px; }
+  .start-card { grid-template-columns: 1fr; padding: 11px 12px; row-gap: 6px; }
+  .start-card .sc-ic { grid-row: auto; width: 34px; height: 34px; }
+  .start-card .sc-h { display: none; }
+}
+
 /* details: a quiet pill in the header, opening a drawer */
 .topbar .draft-pill { margin: 0; padding: 4px 12px 4px 4px; gap: 8px; font-size: 14.5px; border-radius: 999px; }
 .topbar .draft-pill .pill-open { display: none; }

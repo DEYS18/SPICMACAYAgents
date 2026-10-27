@@ -12,7 +12,8 @@ Writes a confirmed program into the portal database the way the portal itself re
   reference, start time in time_duration), so its dashboard, payment reminders, resend and reports keep working.
   Both record types are written by default; each has its own switch in Admin > Settings > APR.
 
-Every id comes from AUTO_INCREMENT, so the portal's own inserts and the assistant's never collide. Text for the
+Every id comes from AUTO_INCREMENT, so the portal's own inserts and the assistant's never collide. Where a table's id has
+no AUTO_INCREMENT (some copies of the portal database), the id is MAX(id)+1 inside the same locked transaction. Text for the
 portal's latin1 tables is made latin1-safe first: under MariaDB strict mode one unrepresentable character
 (Devanagari, the rupee sign) would otherwise reject the whole filing. Either everything is written or nothing is.
 """
@@ -24,6 +25,7 @@ import uuid
 from datetime import date, datetime
 
 from app.core import text_utils as tu
+from app.models.database import id_is_auto, with_id
 
 logger = logging.getLogger(__name__)
 L = tu.latin1_safe
@@ -163,6 +165,17 @@ class ProgramWriter:
                 logger.info('APR numbering: %s unavailable (%s)', table, e)
         return max(best + 1, int(self.gov.get_setting('apr.number_start', 1) or 1))
 
+    @staticmethod
+    def _insert(cur, manual, table, sql, params):
+        """Run one INSERT and return the new row's id: from AUTO_INCREMENT, or MAX(id)+1 when the table has none."""
+        if table not in manual:
+            cur.execute(sql, params)
+            return cur.lastrowid
+        cur.execute(f'SELECT COALESCE(MAX(id), 0) + 1 AS n FROM {table}')
+        new_id = int(_first(cur)['n'])
+        cur.execute(*with_id(sql, params, new_id))
+        return new_id
+
     def find_existing(self, date_iso, artist_id, institution_id=None, institution_name=None):
         """Event ids already in the portal for this artist, date and institution (so a batch never files twice)."""
         if not (date_iso and artist_id):
@@ -208,6 +221,7 @@ class ProgramWriter:
         inst_as = setting('db.store_institution_as', 'name')
         multi = portal and ptype in ('circuit', 'virasat') and setting('apr.write_event_series', True)
         type_id = self.program_type_id(ptype, setting)
+        manual = {t for t in ('event_series', 'event_list', 'custom_apr', 'apr_payment_request') if not id_is_auto(self.db, t)}
         institutions = list(dict.fromkeys(L(r['e'].get('institution_name') or '') for r in rows))
         with self.db.transaction() as cur:
             cur.execute('SELECT GET_LOCK(%s, 15) AS got', (self.LOCK,))
@@ -219,7 +233,7 @@ class ProgramWriter:
                     main = prog_main or rows[0]['main'] or {}
                     stitle = draft.get('title') or (f"Circuit by {main.get('name') or ''}" if ptype == 'circuit'
                                                     else f"Viraasat Series at {institutions[0] if institutions else ''}")
-                    cur.execute('INSERT INTO event_series (event_type, title, start_date, end_date, event_time, end_time, state, city, summary, '
+                    series_id = self._insert(cur, manual, 'event_series', 'INSERT INTO event_series (event_type, title, start_date, end_date, event_time, end_time, state, city, summary, '
                                 'added_date, added_by, status, institution, event_id, event_status, budget, poww, amount_paid, partially_amt) '
                                 'VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,%s,%s,%s,%s,0,%s,0)',
                                 (type_id, L(stitle), dates[0], dates[-1], (draft.get('start_time') or rows[0]['start'])[:50],
@@ -227,20 +241,18 @@ class ProgramWriter:
                                  L(', '.join(dict.fromkeys(r['e'].get('city') for r in rows if r['e'].get('city')))),
                                  L(notes or f'{len(rows)} events filed through the APR Assistant'), now_s, added_by[:50], L(', '.join(institutions)),
                                  '', 'Completed' if all(r['d'] <= today for r in rows) else 'Pending', sum(r['budget'] for r in rows), ''))
-                    series_id = cur.lastrowid
                 event_ids = []
                 for r in rows:
                     e, main = r['e'], r['main']
                     title = draft.get('title') or f"{r['label'] or 'Programme'} by {main.get('name') or ''}".strip()
-                    cur.execute('INSERT INTO event_list (title, start_date, end_date, event_time, end_time, event_category, state, city, summary, '
+                    event_ids.append(self._insert(cur, manual, 'event_list', 'INSERT INTO event_list (title, start_date, end_date, event_time, end_time, event_category, state, city, summary, '
                                 'institution, artist, accompanying_artist, venue, attendees, budget, added_by, added_date, event_status, status, '
                                 'poww, added_from, fy) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,0,%s,%s)',
                                 (L(title, 255), e['date'], e.get('end_date') or e['date'], r['start'][:50], r['end'][:20], r['category'],
                                  L(e.get('state') or '', 50), L(e.get('city') or '', 255), L(notes) or None,
                                  (str(e.get('institution_id')) if inst_as == 'id' and e.get('institution_id') else L(e.get('institution_name') or '', 255)),
                                  str(main.get('artist_id') or '')[:255], r['acc'], L(e.get('venue') or '') or None, r['audience'][:50], r['budget'],
-                                 added_by[:50], now_s, 'Completed' if r['d'] <= today else 'Pending', series_id or 0, self.fy(r['d'])))
-                    event_ids.append(cur.lastrowid)
+                                 added_by[:50], now_s, 'Completed' if r['d'] <= today else 'Pending', series_id or 0, self.fy(r['d']))))
                 ids = ','.join(str(i) for i in event_ids)
                 if len(ids) > 255:
                     raise ValueError('Too many events for one APR: the portal keeps up to 255 characters of event ids. Split the program into two APRs.')
@@ -248,10 +260,9 @@ class ProgramWriter:
                     cur.execute('UPDATE event_series SET event_id = %s WHERE id = %s', (ids, series_id))
                 portal_id = None
                 if portal:
-                    cur.execute('INSERT INTO custom_apr (coordinators_id, event_series, eventgroup, event_id, additional_message, created_by, '
+                    portal_id = str(self._insert(cur, manual, 'custom_apr', 'INSERT INTO custom_apr (coordinators_id, event_series, eventgroup, event_id, additional_message, created_by, '
                                 "dt_created, del, final_submit, added_by) VALUES (%s,%s,%s,%s,%s,%s,%s,0,1,'event_list')",
-                                (coord_ids or None, type_id, str(series_id or event_ids[0]), ids, notes or None, str(uid) if uid else None, now_s))
-                    portal_id = str(cur.lastrowid)
+                                (coord_ids or None, type_id, str(series_id or event_ids[0]), ids, notes or None, str(uid) if uid else None, now_s)))
                 if scheme == 'portal':
                     number = portal_id
                 elif scheme == 'legacy':
@@ -265,7 +276,7 @@ class ProgramWriter:
                     # one per event, sharing request_id and custom_apr; time_duration holds the start time.
                     for eid, r in zip(event_ids, rows):
                         e = r['e']
-                        cur.execute('INSERT INTO apr_payment_request (request_id, artist_id, event_id, custom_apr, event_date, time_duration, '
+                        self._insert(cur, manual, 'apr_payment_request', 'INSERT INTO apr_payment_request (request_id, artist_id, event_id, custom_apr, event_date, time_duration, '
                                     'institution, chapter, students, fc, created_by, dt_created, del, updated_by) '
                                     'VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,%s)',
                                     (request_id, str(r['main'].get('artist_id') or '')[:50], str(eid), number[:50], e['date'],

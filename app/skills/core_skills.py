@@ -128,11 +128,19 @@ class ProgramSkill(Skill):
         return {'ok': True, 'program': {k: ctx.draft.d[k] for k in PROGRAM_FIELDS}, 'notes': r['notes'],
                 'missing': _missing(ctx.draft)}
 
-    @tool('set_outputs', "Record which outputs the coordinator wants; each is optional and independent.",
-          {'apr': B, 'poster': B, 'payment_request': B, 'guidelines': B})
+    @tool('set_outputs', "Record which outputs the coordinator wants; each is optional and independent. Call it the moment their first "
+          "request is clear: if they ask for a poster, a Request for Payment or the guidelines rather than an APR, pass only that "
+          "(for a poster: poster true, apr false) and it is delivered first. Call it again with apr (or another output) true when "
+          "they say yes to an offer.", {'apr': B, 'poster': B, 'payment_request': B, 'guidelines': B})
     def set_outputs(self, ctx, **recipe):
-        ctx.draft.set_recipe(recipe)
-        return {'ok': True, 'outputs': ctx.draft.d['recipe']}
+        ctx.draft.set_recipe(recipe, track=True)
+        return {'ok': True, 'outputs': ctx.draft.d['recipe'], 'asked_in_order': ctx.draft.d.get('asked', [])}
+
+    @tool('skip_output', "The coordinator said no (or not now) to a follow-up offer: record it so it is not offered again. "
+          "Pass the output they declined.", {'output': {'type': 'string', 'enum': ['apr', 'poster', 'payment_request', 'guidelines']}},
+          required=('output',))
+    def skip_output(self, ctx, output):
+        return {'ok': ctx.draft.skip_output(output), 'skipped': ctx.draft.d.get('skipped', [])}
 
     @tool('update_event', 'Change details of one event (0-based event_index). To change its institution use '
           'find_institution with event_index.', dict({'event_index': I}, **EDIT_EVENT_PROPS), required=('event_index',))
@@ -158,7 +166,13 @@ class ProgramSkill(Skill):
     @tool('review_program', 'Check the draft is complete. Returns the summary to show and a confirmation_id for '
           'create_apr. Always call this before filing.')
     def review_program(self, ctx):
+        from app.agents import outputs_plan
         from app.skills.base import portal_issues
+        if outputs_plan.apr_on_hold(ctx.draft):
+            return {'ready': False, 'on_hold': True,
+                    'advice': 'The coordinator asked for something else first and has not asked for the APR yet. Deliver what they '
+                              'asked for, then offer the APR (see WHAT TO DELIVER FIRST). On a yes, call set_outputs with apr=true '
+                              'and then review_program again.'}
         issues = ctx.draft.issues()
         req = [i['message'] for i in issues if i['severity'] == 'required'] + portal_issues(ctx.s, ctx.draft)
         warn = [i['message'] for i in issues if i['severity'] == 'warning']

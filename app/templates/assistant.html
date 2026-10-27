@@ -8,7 +8,7 @@
 <link rel="manifest" href="{{ url_for('webmanifest') }}">
 <link rel="icon" href="{{ url_for('static', filename='img/spicmacay-logo.svg') }}">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;500;600;700&family=Tiro+Devanagari+Hindi&display=swap" rel="stylesheet" media="print" onload="this.media=\'all\'">
+<link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;500;600;700&family=Tiro+Devanagari+Hindi&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/assistant.css') }}">
 </head>
 <body class="is-empty{{ '' if show_face else ' no-face' }}" data-base="{{ request.script_root }}" data-admin="{{ '1' if is_admin else '' }}" data-signed-in="{{ '1' if user and user.get('email') else '' }}">

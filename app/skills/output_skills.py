@@ -340,6 +340,9 @@ class DocumentsSkill(Skill):
             url = ctx.s.file_url('rfp', fname)
             ctx.ui.artifacts.append({'type': 'pdf', 'label': f"Request for Payment: {it['institution']['name']}", 'url': url, 'filename': fname})
             made.append({'institution': it['institution']['name'], 'amount_inr': it['amount_inr'], 'pdf_url': url, 'problem': it['problem']})
+        if made:
+            ctx.draft.d['outputs'].setdefault('rfp_pdfs', []).extend(m['pdf_url'] for m in made)     # delivered: the PDF is in their hands
+            ctx.draft.bump()
         return {'ok': bool(made), 'documents': made, 'problems': problems}
 
 

@@ -16,7 +16,8 @@
     return n;
   };
   const PREFS_KEY = 'sm-apr-prefs';
-  const prefs = Object.assign({ lang: 'auto', tts: false, handsFree: false, review: false },
+  // The speaker starts ON for someone opening the portal for the first time; a coordinator who turns it off keeps it off.
+  const prefs = Object.assign({ lang: 'auto', tts: true, handsFree: false, review: false },
     (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); } catch (e) { return {}; } })());
   const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (e) { /* private mode */ } };
   const S = { draft: null, issues: [], progress: null, busy: false, aiReady: true, voiceCaps: {}, recipes: [], voice: null };
@@ -678,6 +679,7 @@
     SAY.forEach(t => say.append(el('li', {}, el('button', { type: 'button', onclick: () => { input.value = t; autosize(); input.focus(); } }, t))));
   }
   const SAY = ['Concert by Pt. Ronu Majumdar at IIT Bombay on 15 November, 6 pm, contribution Rs 25,000',
+    "Make a poster for Pt. Ronu Majumdar's lec-dem at IIT Bombay on 15 November",
     'सर्किट: विदुषी उमा डोगरा, पुणे के तीन स्कूल, 4 से 6 दिसंबर', 'Send the Request for Payment for APR 208',
     'Which programs still have payments pending?'];
 
@@ -724,14 +726,15 @@
   // ── boot ────────────────────────────────────────────────────────────────
   function renderWelcome(w) {
     const wf = el('div', { class: 'welcome-face' });
-    msgs.append(el('section', { class: 'welcome', id: 'welcome' }, wf, el('h2', {}, w.title || 'Namaste'), w.text ? el('p', {}, w.text) : null));
+    msgs.append(el('section', { class: 'welcome', id: 'welcome' }, wf, el('h2', {}, w.title || 'Namaste'), w.text ? el('p', {}, w.text) : null,
+      el('div', { class: 'start-cards', id: 'start-cards', role: 'group', 'aria-label': 'What would you like to do?' })));
     if (AV && getComputedStyle(wf).display !== 'none') AV.mount(wf, { bow: true });
   }
   // The original assistant greeted coordinators aloud as the screen opened. Browsers may keep a page silent until the
   // first tap: then a small "Tap to hear the welcome" button appears, so the spoken welcome is never lost.
   function speakWelcome(w) {
     const text = w && (w.spoken || w.text);
-    if (!text || !S.voice || S.welcomeSpoken) return;
+    if (!text || !S.voice || S.welcomeSpoken || !prefs.tts) return;
     S.welcomeSpoken = true;
     const lang = prefs.lang === 'auto' ? 'hi' : prefs.lang;
     S.voice.speak(text, lang).catch(() => {});
@@ -751,18 +754,39 @@
     box.addEventListener('change', sync);
     sync();
   }
+  // The cards on a new conversation: the prompts of the original screen (create an APR, make or upload a poster, Request for
+  // Payment, guidelines, several posters at once, pending payments, information). A card starts that kind of conversation, and what
+  // it asks for is given first.
+  const ICONS = {
+    apr: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
+    palette: '<path d="M12 3a9 9 0 100 18c1.4 0 2-.9 2-1.8 0-1.4-1.2-1.6-1.2-2.7 0-.9.8-1.5 1.7-1.5H17a4 4 0 004-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7" r="1"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
+    rupee: '<path d="M7 5h10M7 9h10M7 5c5 0 7 2 7 4s-2 4-7 4l7 6"/>',
+    checklist: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M8.5 11l1.5 1.5 3-3M8.5 17h7"/>',
+    layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+    hourglass: '<path d="M6 3h12M6 21h12M7 3c0 5 3 6 5 9-2 3-5 4-5 9M17 3c0 5-3 6-5 9 2 3 5 4 5 9"/>',
+    calendar: '<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'
+  };
+  const cardIcon = k => el('span', { class: 'sc-ic', 'aria-hidden': 'true',
+    html: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[k] || ICONS.info) + '</svg>' });
+  function startFromCard(rc) {
+    if (rc.kind === 'attach') {
+      const b = document.querySelector('#attach-menu button[data-kind="' + (rc.attach || '') + '"]');
+      if (b) b.click();
+      return;
+    }
+    if (rc.kind === 'message' && rc.message) { send(rc.message); return; }
+    startRecipe(rc);
+  }
   function renderStarters() {
-    const box = $('#chips');
+    const box = $('#start-cards');
+    if (!box) return;
     box.innerHTML = '';
-    (S.recipes || []).forEach(rc => box.append(el('button', { class: 'chip', type: 'button', onclick: () => {
-      if (rc.kind === 'attach') {
-        const b = document.querySelector('#attach-menu button[data-kind="' + (rc.attach || '') + '"]');
-        if (b) b.click();
-        return;
-      }
-      if (rc.kind === 'message' && rc.message) { send(rc.message); return; }
-      startRecipe(rc);
-    } }, rc.label)));
+    (S.recipes || []).forEach(rc => box.append(el('button', { class: 'start-card', type: 'button', onclick: () => startFromCard(rc) },
+      cardIcon(rc.icon),
+      el('span', { class: 'sc-t' }, rc.label, rc.new ? el('em', { class: 'sc-new' }, 'New') : null),
+      rc.hint ? el('span', { class: 'sc-h' }, rc.hint) : null)));
   }
   function renderRecent(list) {
     $('#recent-wrap').hidden = !list.length;

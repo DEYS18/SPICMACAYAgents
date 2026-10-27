@@ -1,6 +1,8 @@
 """Test doubles: a SQLite database with the portal's schema (only the tables the assistant
 touches) seeded with realistic rows, and a scripted stand-in for the OpenAI client."""
+import atexit
 import json
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -208,10 +210,13 @@ class FakeLLM:
 def build_test_services(llm=None, tmp=None):
     from app.agents.services import build_services
     from app.services.event_service import EventService
-    tmp = tmp or tempfile.mkdtemp(prefix='smtest-')
+    if tmp is None:
+        tmp = tempfile.mkdtemp(prefix='smtest-')
+        atexit.register(shutil.rmtree, tmp, ignore_errors=True)      # hundreds of these used to pile up in TEMP, run after run
     db = seed(FakeDB())
     s = build_services(db=db, event_service=EventService(db), instance_dir=tmp, smtp={}, openai_key='')
     if llm is not None:
         s.llm_factory = lambda: llm
     s.gov.set_setting('artists.acg_email', ['acg@spicmacay.com'], 'test')
+    s.gov.set_setting('apr.write_portal_records', True, 'test')    # the default is off (no custom_apr table in production yet)
     return s, db, tmp

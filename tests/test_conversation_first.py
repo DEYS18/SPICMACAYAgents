@@ -39,11 +39,18 @@ class ConversationFirstTests(unittest.TestCase):
         self.assertEqual(prompts.welcome('en', 'someone@example.org')['title'], 'Namaste')     # never an email as a name
         self.assertIn('Speak', prompts.greeting('en', None, 'Sabyasachi'))
 
-    def test_five_quiet_starters(self):
+    def test_the_cards_of_the_original_screen(self):
         s, _, _ = build_test_services()
         st = prompts.recipes('en', s)
-        self.assertEqual([x['label'] for x in st], ['Upload a poster', 'Several posters at once', 'Pending payments', 'Upcoming programs', 'About SPIC MACAY'])
-        self.assertEqual({x['kind'] for x in st}, {'attach', 'message'})                 # inputs, never a question
+        self.assertEqual([x['label'] for x in st], ['Create an APR', 'Make a poster', 'Upload a poster', 'Request for Payment', 'Pre-event guidelines',
+                                                    'Several posters at once', 'Pending payments', 'Upcoming programs', 'About SPIC MACAY'])
+        self.assertEqual({x['kind'] for x in st}, {'recipe', 'attach', 'message'})       # a card starts a kind of conversation, or is an input
+        self.assertTrue(all(x['hint'] and x['icon'] for x in st))
+        for x in st:                                                                       # every 'recipe' card is a real recipe the server knows
+            if x['kind'] == 'recipe':
+                self.assertIsNotNone(prompts.recipe_by_key(x['key']), x['key'])
+        s.gov.set_setting('skills.posters.enabled', False, 'test')
+        self.assertNotIn('Make a poster', [x['label'] for x in prompts.recipes('en', s)])
         s.gov.set_setting('skills.batch.enabled', False, 'test')
         self.assertNotIn('Several posters at once', [x['label'] for x in prompts.recipes('en', s)])
 

@@ -48,8 +48,9 @@ SETTINGS_SCHEMA = [
     ('APR', 'apr.auto_poster', 'No poster yet? Make one when filing (single programs, when the main artist\'s photo is on file)', 'bool', True,
      'The review card says so before the coordinator taps File APR.'),
     ('APR', 'apr.calendar_invite', 'Attach a calendar invite (.ics) for upcoming events to the APR email', 'bool', True, ''),
-    ('APR', 'apr.write_portal_records', 'Write the portal\'s APR records (custom_apr, and event_series for programs)', 'bool', True,
-     'Keep on: this is how the APR appears in the portal and its approval workflow.'),
+    ('APR', 'apr.write_portal_records', 'Write the portal\'s APR records (custom_apr, and event_series for programs)', 'bool', False,
+     'Off while the database has no custom_apr table (filing would fail with "Table custom_apr doesn\'t exist"). The APR is then recorded in '
+     'apr_payment_request alone and numbered from it. Turn on once custom_apr exists: that is how the APR appears in the portal and its approval workflow.'),
     ('APR', 'apr.write_ai_request_rows', 'Also write apr_payment_request rows, exactly as the previous version did', 'bool', True,
      'Keep on: the previous version\'s dashboard, payment reminders, resend and reports read these rows.'),
     ('APR', 'apr.number_scheme', 'APR number', 'select', 'portal', 'portal = the custom_apr id, the number the portal shows (recommended); '

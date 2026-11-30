@@ -235,3 +235,14 @@ Decisions kept / not done (say if you want them changed):
 Tests: Node 3,246 (24 files); UI package 182; web admin panel 4; Deno: mail 86, directory 17, filing 61, knowledge 13, reports 20, agent loop 29, stream 42, APR operations 16 + media operations 4, proposal registry (62 + the schema-file test which needs the Docker path; all 16 proposal documents were validated against the schema snapshot separately).
 
 Housekeeping: `schema.graphql` now carries the 3 APR mutations (+185 lines, 0 removed; other snapshot drift not pulled in); `pnpm-lock.yaml` churn is explained: adding `sharp` and `@napi-rs/canvas` to the web app moved Next's own `sharp` family from 0.34 to 0.35. `deno.lock` is NOT committed (it holds your local edits); run `deno install` / refresh the lock for `@ai-sdk/openai` before a frozen-lock build.
+
+## Progress (twelfth round: bank details saved to the portal, and a hosted preview)
+
+Decision taken by the user: "Yes, go ahead" with saving the artist's bank account to the portal (round 11 had kept it masked).
+
+- **`sm_apr_propose_save_bank`** (new, the 49th tool): confirm-first, finance permission (`contactLegalProfile:edit`) checked when proposing and when committing. It adds the account to the artist's legal profile through the portal's own create/update use cases (new mutation `saveAprAssistantPayeeBank`; creates the legal profile when there is none, keeps every stored account as it is, an existing number is updated rather than duplicated, the first account is the default).
+- **The model never handles the full number.** The cheque reader and `save_bank_details` keep it server-side (`draft.bank.account_number_full`); what the model, the card and the "This program" panel see is the last four digits. The tool takes no number: the server fills it into the proposal. The confirm card shows it masked, other viewers, handoff tickets and the audit trail get it masked (operation-registry redaction), and it is wiped from the draft as soon as the proposal is made. The proposal row itself holds the real number, exactly like the portal's own payee proposals.
+- Live (scratch DB, real model): cheque photo read -> masked card -> "save to his profile" -> proposal (no number in the tool result) -> confirmed over GraphQL -> legal profile created with the account (default, "Primary"); the saved conversation messages and the proposed thread hold no copy of the number.
+- Known limit: if a coordinator reads a cheque and never saves it, the full number stays in that conversation's server-side draft until the draft is reset. A timed wipe would be the next step if finance wants one.
+- Payment-completed email to the coordinator: still held (finance).
+- Tests: Node 3,258; UI 182; Deno media/bank operations 7; schema snapshot now carries 4 APR mutations (all 17 proposal documents validate).

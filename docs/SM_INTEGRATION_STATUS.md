@@ -252,3 +252,23 @@ Decision taken by the user: "Yes, go ahead" with saving the artist's bank accoun
 - **Coordinator "artist payment completed" email is built and automatic.** The portal's payment status is derived (nothing emits a "payment intent paid" event any more, so its existing artist rule has nothing to fire on), so a SCHEDULED rule (`scheduled-apr-assistant-payment-confirmations`, every 15 minutes) runs a sweep (`apr-assistant/payment-confirmations/`) over confirmed payment records of APR payments and mails the program's coordinators (the portal's own coordinator resolver) and the finance addresses (`financeCc`) with the seeded Flask template, once per payment (ledger: `CommunicationJobLog`). Payments confirmed in the last `paymentConfirmationWindowDays` days are announced on the first run. Live on the test copy: a confirmed payment record produced 3 mails (2 coordinators + finance), the second run none; the rendered mail was checked (it caught a doubled ₹, fixed). Not sent: the artist's own "payment released" mail (say if wanted; it is one more line in the sweep).
 - **Dashboard entry:** the admin home (dashboard) stays the landing page and has an "Open APR Assistant" card under the greeting banner (superadmins and holders of `aprAssistant:use`); the sidebar entry is unchanged.
 - **Hosted preview notes:** `admin.localhost:3001/login` (local helper) signs in as the test admin and opens the dashboard; real accounts in the copied database redirect to onboarding on the main site until onboarding is complete (marked complete in the test copy only), and password login does not work on the host-run API.
+
+## Progress (fourteenth round: the coordinators' enhancement list)
+
+SM repo commit `714e12e45` on `feature/apr-assistant-integration`. Tests: Node 3,323 · UI 196 · Deno filing 75, directory 25, mail 98 (all green; the schema-file and database tests still need Docker).
+
+| # | Request | What changed |
+|---|---------|--------------|
+| 1 | Ignore "ji", prefixes, suffixes | Extra titles/endings stripped; glued endings ("Hariprasadji", "Jayeshbhai") tried as another reading; the loader also asks the portal with the cleaned name. |
+| 2 | Signature = coordinator | The signed-in coordinator's real name is read from their person record (it was guessed from the e-mail address); the Request for Payment email and its PDF are signed by them. |
+| 3 | Better search, city/state | Partial names offered as suggestions (more candidates for short names); new tool `lookup_city_state` (built-in list, then Google Places / OpenStreetMap); a state is filled from an unambiguous city. |
+| 4 | Several posters | Not yet tested live (paused). Code path unchanged; the batch APR mails now come from what was filed. |
+| 5 | Screen recorder | Left out, as agreed. |
+| 6 | Accompanying artists' accounts | Bank accounts are kept per artist; `propose_save_bank` and the cheque tools take the artist. |
+| 7 | Cinema Classics | Film chosen from the portal's film list (`set_film`), filed as `cinemaClassicId`; a new film needs its length and is added when the filer may add films. |
+| 8 | Abbreviations | Short forms compared with full names both ways; filing reuses an existing institution instead of creating a second one. |
+| 9 | Provisional artists | City/state stored on the record; marked "provisional, not confirmed" in the details view and the APR PDF. |
+| 10 | Mails to the coordinator | The APR confirmation (PDF, poster, calendar) is mailed to the coordinators at filing, finance copied; the Artist Care Group is told about each new artist. |
+| 11 | New name | "Supatra - Assistant" everywhere visible (old thread name still recognised). |
+
+Live testing was paused after the API and web build were started: the first live chat turn failed with a generic error that is now logged (`Assistant model call failed`); the cause is still to be read from the log. Still to check live: several posters, a Cinema Classics poster, the coordinator mails in Mailpit, and the renamed screens in the browser.

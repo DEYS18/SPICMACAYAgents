@@ -155,7 +155,7 @@
         deceased ? el('em', { class: 'flag' }, 'Recorded as deceased') : null, flags.includes('provisional') ? el('em', { class: 'flag' }, 'Provisional') : null);
       b.addEventListener('click', () => {
         const payload = { kind: it.kind || g.kind, id: it.id, label: it.label, role: it.role || g.role,
-          event_index: it.event_index ?? g.event_index, email: it.email };
+          event_index: it.event_index ?? g.event_index, email: it.email, said: g.kind === 'artist' ? g.query : undefined };
         if (deceased) {
           if (!confirm(it.label + ' is recorded as deceased. Is this a different person with the same name?')) return;
           payload.acknowledge_flags = true;
@@ -180,13 +180,19 @@
     return n;
   }
   const once = fn => e => { e.currentTarget.disabled = true; fn(); };
+  // Who the APR email will go to, before anything is filed
+  function mailLine(m) {
+    if (!m || !(m.to || []).length) return null;
+    return el('p', { class: 'muted sends' }, el('strong', {}, 'APR email to: '), m.to.join(', '), (m.cc || []).length ? ' | CC: ' + m.cc.join(', ') : '',
+      el('br'), 'To change these, type the new email ID in the chat first.');
+  }
   function renderCard(c) {
     if (c.type === 'batch_plan') return renderBatchPlan(c);
     if (c.type === 'batch_results') return renderBatchResults(c);
     if (c.type === 'rfp_picker') return renderRfpPicker(c);
     if (c.type === 'review') {
       const sends = (c.sends || []).length ? el('p', { class: 'muted sends' }, 'The APR email will carry ' + listText(c.sends) + '.') : null;
-      card(c.title, [el('div', { html: md(c.summary) }), (c.warnings || []).length ? el('ul', { class: 'warnings' }, c.warnings.map(w => el('li', {}, w))) : null, sends],
+      card(c.title, [el('div', { html: md(c.summary) }), (c.warnings || []).length ? el('ul', { class: 'warnings' }, c.warnings.map(w => el('li', {}, w))) : null, sends, mailLine(c.mail)],
         [el('button', { class: 'btn ghost small', type: 'button', onclick: () => runTool('preview_apr_pdf', {}, 'Preview PDF') }, 'Preview PDF'),
          el('button', { class: 'btn primary', type: 'button', onclick: once(() => action('confirm', { confirmation_id: c.confirmation_id }, S.aiReady)) }, c.button || 'File APR')]);
     } else if (c.type === 'outbox') {
@@ -247,6 +253,7 @@
     const unread = c.posters.filter(x => x.error);
     if (unread.length) body.push(el('div', { class: 'bp-note' }, el('strong', {}, 'Could not read'),
       el('ul', {}, unread.map(x => el('li', {}, (x.filename || 'poster') + ': ' + x.error)))));
+    if (!c.needs_coordinator && mailLine(c.mail)) body.push(mailLine(c.mail));
     const mode = el('select', { 'aria-label': 'How to email the APRs' }, el('option', { value: 'each' }, 'Email each APR to the coordinators'),
       el('option', { value: 'combined' }, 'One email with all the APRs'));
     mode.value = c.email_mode || 'each';
@@ -279,9 +286,14 @@
       p.thumbs.length ? el('div', { class: 'bp-thumbs' }, p.thumbs.map(u => el('a', { href: u, target: '_blank', rel: 'noopener' },
         el('img', { class: 'bp-thumb', src: u, alt: 'Poster', loading: 'lazy' })))) : null,
       evs, p.issues.length ? el('ul', { class: 'warnings' }, p.issues.map(x => el('li', {}, x))) : null,
-      p.unresolved.map(u => batchFix(p, u)),
+      p.unresolved.map(u => batchFix(p, u)), p.needs_film && live ? batchFilm(p) : null,
       p.warnings.length ? el('ul', { class: 'bp-notes' }, p.warnings.map(x => el('li', {}, x))) : null,
       p.apr ? el('p', { class: 'bp-filed' }, 'APR ' + p.apr.number + ': ', el('a', { href: p.apr.pdf_url, target: '_blank', rel: 'noopener' }, 'open the PDF')) : null);
+  }
+  function batchFilm(p) {
+    const film = el('input', { type: 'text', placeholder: 'Title of the film', 'aria-label': 'Film being screened' });
+    return el('div', { class: 'bp-fix' }, el('strong', {}, 'Film being screened'), el('div', { class: 'bp-row' }, film,
+      el('button', { class: 'btn ghost small', type: 'button', 'data-action': 'save-film', onclick: () => action('batch_film', { pid: p.pid, film: film.value }, false) }, 'Save')));
   }
   function batchFix(p, u) {
     if (u.kind === 'artist') {
@@ -446,7 +458,7 @@
 
     const arts = el('div');
     const people = [d.main_artist].concat(d.accompanying || []).filter(Boolean);
-    people.forEach(a => arts.append(personRow(a.name, [a.art_form, a.provisional ? 'provisional' : '', a.artist_id ? '' : 'not in the directory yet'].filter(Boolean).join(', '),
+    people.forEach(a => arts.append(personRow(a.name, [a.art_form, a.provisional ? 'provisional, not confirmed' : '', a.artist_id ? '' : 'not in the directory yet'].filter(Boolean).join(', '),
       ROLE_LABEL[a.role], photoBtn(a), () => action('remove_artist', { ref: a.artist_id ? String(a.artist_id) : a.name }, false))));
     if (!people.length) arts.append(el('p', { class: 'muted' }, d.program_type === 'virasat' ? 'Each event below has its own artist.' : "Say or type the artist's name."));
     body.append(sec('Artists', arts));
@@ -461,6 +473,7 @@
         ['Students', field('events.' + i + '.audience_students', e.audience_students != null ? String(e.audience_students) : '', { placeholder: d.audience_default + ' (default)' })],
         ['Contribution', field('events.' + i + '.contribution', e.contribution != null ? (e.contribution === 'NIL' ? 'NIL' : 'Rs ' + inr(e.contribution)) : '',
           { placeholder: 'Amount or NIL', raw: e.contribution != null ? String(e.contribution) : '' })]];
+      if (/cinema/i.test(e.module || d.module || '')) rows.push(['Film', field('events.' + i + '.film', e.film, { placeholder: 'Title of the film' })]);
       if (e.artists) rows.push(['Artists', el('span', {}, e.artists.map(a => a.name + (a.role === 'main' ? '' : ' (acc.)')).join(', '))]);
       const box = el('div', { class: 'event' },
         el('div', { class: 'ev-head' }, el('span', { class: 'ev-num' }, String(i + 1)), field('events.' + i + '.date', e.date_display, { placeholder: 'Add date', raw: e.date_display || '' }),
@@ -702,7 +715,7 @@
     const sec = (title, ...kids) => el('div', { class: 'glance-sec' }, el('h3', {}, title), kids);
     const people = [d.main_artist].concat(d.accompanying || []).filter(Boolean);
     if (people.length) box.append(sec('Artists', people.map(a => el('p', {}, a.name,
-      el('small', {}, [a.art_form, a.role === 'main' ? 'main artist' : 'accompanying', a.provisional ? 'provisional' : ''].filter(Boolean).join(', '),
+      el('small', {}, [a.art_form, a.role === 'main' ? 'main artist' : 'accompanying', a.provisional ? 'provisional, not confirmed' : ''].filter(Boolean).join(', '),
         a.role === 'main' && a.has_photo ? el('span', { class: 'ok' }, ', photo on file') : null)))));
     if ((d.events || []).length) box.append(sec(d.events.length > 1 ? (d.program_type === 'circuit' ? 'Circuit stops' : 'Events') : 'Event', d.events.map(e => el('div', { class: 'glance-ev' },
       el('p', {}, [e.date_display || 'Date to come', timeText(e.start_time || d.start_time, e.end_time || d.end_time)].filter(Boolean).join(', ')),

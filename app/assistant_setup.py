@@ -33,16 +33,22 @@ def register_assistant(app, services):
     def assistant_page():
         u = current_user() or {}
         return render_template('assistant.html', user=u, is_admin=is_admin(u), auth_mode=auth_mode(), languages=LANGUAGES,
-                               show_face=bool(services.setting('assistant.show_face', True)))
+                               show_face=bool(services.setting('assistant.show_face', True)), portal_url=_portal_url(services))
 
     @app.route('/manifest.webmanifest')
     def webmanifest():
-        resp = jsonify({'name': 'SPIC MACAY APR Assistant', 'short_name': 'APR Assistant', 'start_url': './assistant',
+        resp = jsonify({'name': 'Supatra - Assistant (SPIC MACAY)', 'short_name': 'Supatra', 'start_url': './assistant',
                         'display': 'standalone', 'background_color': '#FFFFFF', 'theme_color': '#A3161E',
                         'icons': [{'src': 'static/img/spicmacay-logo.svg', 'sizes': 'any', 'type': 'image/svg+xml'}]})
         resp.mimetype = 'application/manifest+json'
         return resp
     return app
+
+
+def _portal_url(services):
+    """The portal the assistant links back to; only a web address is ever used as a link."""
+    url = str(services.setting('org.portal_url', '') or '').strip()
+    return url if url.lower().startswith(('https://', 'http://')) else ''
 
 
 def _legacy_report_hook(app, services):

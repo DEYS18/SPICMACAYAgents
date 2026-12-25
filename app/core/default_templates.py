@@ -75,7 +75,7 @@ APR_CONFIRMATION = """{% extends "email.shell" %}
 </table></div>
 <table class="facts">
 <tr><th colspan="2">Program details</th></tr>
-<tr><td class="k">Artists</td><td>{% for a in artists %}{{ a.name }}{% if a.art_form %} ({{ a.art_form }}){% endif %}{% if a.role not in ('Main', 'Performer') %}, {{ a.role|lower }}{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
+<tr><td class="k">Artists</td><td>{% for a in artists %}{{ a.name }}{% if a.art_form %} ({{ a.art_form }}){% endif %}{% if a.role not in ('Main', 'Performer') %}, {{ a.role|lower }}{% endif %}{% if a.provisional %} <i>(provisional: not yet confirmed by the Artist Care Group)</i>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
 {% if events|length == 1 %}{% set e = events[0] %}
 <tr><td class="k">Date</td><td>{{ e.date }}</td></tr>
 <tr><td class="k">Time</td><td>{{ e.time or 'To be confirmed' }}</td></tr>
@@ -185,7 +185,7 @@ ARTIST_ACK = """{% extends "email.shell" %}{% block content %}
 
 ACG_NEW_ARTIST = """{% extends "email.shell" %}{% block content %}
 <p>Dear Artist Care Group,</p>
-<p>{{ coordinator.name or 'A coordinator' }} added a new artist through the APR Assistant. The record has been saved <b>provisionally</b> so the program could go ahead, and is waiting for your review.</p>
+<p>{{ coordinator.name or 'A coordinator' }} added a new artist through Supatra - Assistant. The record has been saved <b>provisionally</b> so the program could go ahead, and is waiting for your review.</p>
 <table class="facts">
 <tr><td class="k">Name</td><td>{{ artist.name }}</td></tr>
 <tr><td class="k">Art form</td><td>{{ artist.art_form }}</td></tr>
@@ -211,7 +211,7 @@ COORDINATOR_REQUEST = """{% extends "email.shell" %}{% block content %}
 {% endblock %}"""
 
 LOGIN_CODE = """{% extends "email.shell" %}{% block content %}
-<p>Your sign-in code for the {{ org.name }} APR Assistant is:</p>
+<p>Your sign-in code for {{ org.name }} Supatra - Assistant is:</p>
 <p style="font-size:30px;font-weight:bold;letter-spacing:6px;color:#a3161e">{{ code }}</p>
 <p class="note">It expires in {{ minutes }} minutes. If you didn't ask for it, you can ignore this email.</p>
 {% endblock %}"""
@@ -219,7 +219,7 @@ LOGIN_CODE = """{% extends "email.shell" %}{% block content %}
 APR_BATCH = """{% extends "email.shell" %}{% block content %}
 <p>Namaste{% if coordinator.name %} {{ coordinator.name }} ji{% endif %},</p>
 <span class="pill">&#9989; {{ aprs|length }} APR{{ 's' if aprs|length != 1 else '' }} Filed</span>
-<p>{{ aprs|length }} Artist Payment Request{{ 's' if aprs|length != 1 else '' }} {{ 'were' if aprs|length != 1 else 'was' }} filed together through the APR Assistant. The APR documents are attached.</p>
+<p>{{ aprs|length }} Artist Payment Request{{ 's' if aprs|length != 1 else '' }} {{ 'were' if aprs|length != 1 else 'was' }} filed together through Supatra - Assistant. The APR documents are attached.</p>
 <table class="grid"><tr><th>APR</th><th>Program</th><th>Dates</th><th>Institutions</th></tr>
 {% for a in aprs %}<tr><td><b>{{ a.number }}</b></td><td>{{ a.program }}</td><td>{{ a.dates }}</td><td>{{ a.institutions }}</td></tr>{% endfor %}
 </table>
@@ -346,7 +346,7 @@ DEFAULT_TEMPLATES = {
                                         COORDINATOR_REQUEST, ['requested.name', 'requested.email', 'program_summary', 'admin_url']),
     'email.apr_batch_summary': _email('Several APRs filed together (to coordinators)', '{{ aprs|length }} APRs filed: {{ aprs[0].program }}{% if aprs|length > 1 %} and {{ aprs|length - 1 }} more{% endif %}',
                                       APR_BATCH, ['coordinator.name', 'aprs', 'pending']),
-    'email.login_code': _email('Sign-in code', 'Your {{ org.name }} APR Assistant sign-in code', LOGIN_CODE, ['code', 'minutes']),
+    'email.login_code': _email('Sign-in code', 'Your {{ org.name }} Supatra - Assistant sign-in code', LOGIN_CODE, ['code', 'minutes']),
     'layout.apr.single': {'kind': 'apr_layout', 'title': 'APR layout: single program', 'body': None, 'meta': {}},
     'layout.apr.circuit': {'kind': 'apr_layout', 'title': 'APR layout: circuit', 'body': None, 'meta': {}},
     'layout.apr.virasat': {'kind': 'apr_layout', 'title': 'APR layout: Virasat', 'body': None, 'meta': {}},
@@ -428,8 +428,8 @@ def sample_context(org: dict, kind: str = 'circuit') -> dict:
 # current default replaces it as a new version on startup. An administrator's own wording is never touched.
 SUPERSEDED_DEFAULTS = {'prompt.house_rules': [""" + repr(old_rules) + """]}
 # v2.0-v2.3 emails: the red-banner look gives way to the earlier app's gold design (and a cleaner APR subject).
-from app.core.template_history import V23 as _V23           # noqa: E402
-for _k, _body in _V23.items():
+from app.core.template_history import V23 as _V23, V24 as _V24           # noqa: E402
+for _k, _body in list(_V23.items()) + list(_V24.items()):
     SUPERSEDED_DEFAULTS.setdefault(_k, []).append(_body)
 
 

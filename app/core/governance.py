@@ -24,6 +24,8 @@ SETTINGS_SCHEMA = [
     ('Organisation', 'org.tagline', 'Tagline', 'str', 'Society for the Promotion of Indian Classical Music And Culture Amongst Youth', ''),
     ('Organisation', 'org.website', 'Website', 'str', 'https://www.spicmacay.org', ''),
     ('Organisation', 'org.info_email', 'Public contact email', 'str', 'info@spicmacay.com', ''),
+    ('Organisation', 'org.portal_url', 'Portal address the assistant links back to', 'str', 'https://spicmacay.in',
+     'Shown as "Portal" at the top of the assistant. Leave empty to hide the link.'),
     ('Organisation', 'org.registered_office', 'Registered office', 'str', '41/42 Lucknow Road, New Delhi – 110054', 'Printed on the Request for Payment.'),
     ('Organisation', 'org.pan', 'PAN', 'str', 'AABTS8382A', ''),
     ('Organisation', 'org.tan', 'TAN', 'str', 'DELS27706A', ''),
@@ -33,8 +35,9 @@ SETTINGS_SCHEMA = [
     ('Payments', 'bank.account_name', 'Account name', 'str', 'SPIC MACAY', ''),
     ('Payments', 'bank.account_number', 'Account number', 'str', '10773571902', ''),
     ('Payments', 'bank.ifsc', 'IFSC', 'str', 'SBIN0011781', ''),
-    ('Payments', 'rfp.signatory_name', 'Signatory name', 'str', 'Sabyasachi Dey', ''),
-    ('Payments', 'rfp.signatory_title', 'Signatory title', 'str', 'National Coordinator', ''),
+    ('Payments', 'rfp.signatory_name', 'Signatory name (fallback)', 'str', 'Sabyasachi Dey',
+     'A Request for Payment is signed by the coordinator who sends it. This name is used only when that is not known.'),
+    ('Payments', 'rfp.signatory_title', 'Signatory title (fallback)', 'str', 'National Coordinator', ''),
     ('Payments', 'rfp.feedback_form_url', 'Feedback form link', 'str', '', 'Shown in Request for Payment and thank-you emails when set.'),
     ('Payments', 'bank.ifsc_lookup', 'Check IFSC codes online (public Razorpay IFSC directory)', 'bool', True, ''),
     # APR
@@ -115,7 +118,7 @@ def schema_dicts():
 
 _DEFAULTS = {r[1]: r[4] for r in SETTINGS_SCHEMA}
 # Server environment variables that act as defaults until an administrator saves a value
-_ENV_DEFAULTS = {'assistant.model': ('OPENAI_MODEL',), 'assistant.vision_model': ('OPENAI_VISION_MODEL', 'OPENAI_MODEL'),
+_ENV_DEFAULTS = {'org.portal_url': ('OLD_PORTAL_URL',), 'assistant.model': ('OPENAI_MODEL',), 'assistant.vision_model': ('OPENAI_VISION_MODEL', 'OPENAI_MODEL'),
                  'voice.stt_model': ('OPENAI_STT_MODEL',), 'voice.tts_model': ('OPENAI_TTS_MODEL',)}
 
 

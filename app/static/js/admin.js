@@ -1,5 +1,3 @@
-<<<<<<< HEAD
-=======
 /* Admin console: templates with live preview and version history, settings and skill switches,
    approvals, directory flags and the activity log. */
 (() => {
@@ -43,7 +41,7 @@
       ['Google lookups', st.google, st.google ? 'GOOGLE_API_KEY is set' : 'Using Wikipedia, Wikidata and OpenStreetMap only'],
       ['Portal database', st.database, st.database ? 'Connected' : 'Not connected: filing is disabled'],
       ['Sign-in', st.auth_mode === 'email_otp', st.auth_mode === 'email_otp' ? 'Coordinators sign in with an emailed code' : 'Open: anyone with the link can use the assistant']];
-    main.append(el('h2', {}, 'Overview'), el('p', { class: 'muted' }, 'APR Assistant ' + (r.version || '')),
+    main.append(el('h2', {}, 'Overview'), el('p', { class: 'muted' }, 'Supatra - Assistant ' + (r.version || '')),
       el('ul', { class: 'status-list' }, rows.map(([k, ok, v]) => el('li', {}, el('span', { class: 'dot' + (ok ? '' : ' off') }), el('strong', {}, k), el('span', {}, v)))),
       el('p', {}, el('button', { class: 'btn ghost small', type: 'button', onclick: guard(async () => {
         const res = await api('/ai-check', {}); toast(res.message); main.innerHTML = ''; overview();
@@ -393,4 +391,3 @@
   document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
   go((location.hash.slice(1).split(':')[0]) || 'overview');
 })();
->>>>>>> 3e48378ca71fc299915b71540df67c6192d3a5d1

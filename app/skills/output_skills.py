@@ -10,6 +10,7 @@ Output skills. Each produces one optional deliverable and can be switched off on
 Emails always go through a prepared preview (the outbox) and are sent only on confirmation.
 """
 import base64
+import html as _html
 import json
 import logging
 import os
@@ -20,11 +21,11 @@ import urllib.request
 from collections import OrderedDict
 from datetime import date, datetime
 
-from app.agents.draft import PROGRAM_TYPES, artists_text
+from app.agents.draft import PROGRAM_TYPES, artists_text, module_with_film
 from app.core import dates as dt
 from app.core import text_utils as tu
 from app.core.rendering import bank_context
-from app.skills.base import Skill, email_context, notify, program_summary, tool
+from app.skills.base import Skill, apr_recipients, email_context, notify, portal_issues, program_summary, tool, unmatched_issues
 from app.skills.core_skills import add_events_impl, artist_chip
 
 logger = logging.getLogger(__name__)
@@ -65,7 +66,7 @@ def apr_context(ctx, apr, draft=None) -> dict:
         span = f" to {dt.format_date(e['end_date'], '%d-%b-%Y')}" if e.get('end_date') and e.get('end_date') != e.get('date') else ''
         events.append({'sl': i, 'date': dt.format_date(e.get('date'), '%d-%b-%Y') + span,
                        'time': dt.time_range_display(e.get('start_time') or d.get('start_time'), e.get('end_time') or d.get('end_time')),
-                       'module': _portal_module(ctx, e.get('module') or d.get('module') or ''), 'artists': artists_text(arts),
+                       'module': module_with_film(_portal_module(ctx, e.get('module') or d.get('module') or ''), e), 'artists': artists_text(arts),
                        'institution': place + (f'\nContact Details: {contact}' if contact else ''),
                        'institution_line': ', '.join(x for x in (e.get('institution_name'), e.get('city')) if x),
                        'audience_students': str(e.get('audience_students') or d.get('audience_default') or ''),
@@ -76,8 +77,9 @@ def apr_context(ctx, apr, draft=None) -> dict:
 
     def add(a, role, details=''):
         if not any(x['name'] == a.get('name') for x in artists):
-            artists.append({'role': role, 'name': a.get('name') or '', 'art_form': a.get('art_form') or '',
-                            'phone': a.get('phone') or '', 'details': details})
+            prov = 'Provisional, not confirmed' if a.get('provisional') else ''
+            artists.append({'role': role, 'name': a.get('name') or '', 'art_form': a.get('art_form') or '', 'provisional': bool(prov),
+                            'phone': a.get('phone') or '', 'details': '; '.join(x for x in (details, prov) if x)})
     if d['program_type'] == 'virasat':
         seen = OrderedDict()                            # one row per artist, listing every event they appear in
         for i, e in enumerate(d['events'], 1):
@@ -88,7 +90,7 @@ def apr_context(ctx, apr, draft=None) -> dict:
             add(a, role, ('Event ' if len(nums) == 1 else 'Events ') + ', '.join(nums))
     else:
         for a in draft.program_artists():
-            add(a, 'Main' if a['role'] == 'main' else 'Accompanying', 'Provisional' if a.get('provisional') else '')
+            add(a, 'Main' if a['role'] == 'main' else 'Accompanying')
         for i, e in enumerate(d['events'], 1):
             for a in e.get('artists') or []:
                 add(a, 'Main' if a['role'] == 'main' else 'Accompanying', f'Event {i} only')
@@ -177,7 +179,7 @@ def _calendar(ctx, filing, apr):
     coords = ', '.join(c.get('name') or c.get('email') or '' for c in d['coordinators'] if c.get('name') or c.get('email'))
     for e in d['events']:
         arts = artists_text(filing.effective_artists(e))
-        module = _portal_module(ctx, e.get('module') or d.get('module') or 'Programme')
+        module = module_with_film(_portal_module(ctx, e.get('module') or d.get('module') or 'Programme'), e)
         rows.append({'date': e.get('date'), 'start_time': e.get('start_time') or d.get('start_time'),
                      'end_time': e.get('end_time') or d.get('end_time'),
                      'summary': f"{ctx.s.org().get('name') or 'SPIC MACAY'}: {module}{' by ' + arts if arts else ''}",
@@ -199,6 +201,33 @@ def next_steps(ctx):
     return steps
 
 
+def _apr_email(ctx, pctx):
+    """The APR confirmation. An edited template that no longer renders falls back to a plain built-in one: an APR always gets its mail."""
+    try:
+        return ctx.s.renderer.render_email('email.apr_confirmation', pctx)
+    except Exception as e:
+        logger.error('APR email template unusable, using the built-in one: %s', e)
+    esc = lambda v: _html.escape(str(v or '-'))                                                    # noqa: E731
+    org, number = pctx['org'].get('name') or 'SPIC MACAY', pctx['apr']['number']
+    facts = [('APR number', number), ('Program', ': '.join(x for x in (pctx['program']['type_label'], pctx['program']['title']) if x)),
+             ('Artists', ', '.join(a['name'] for a in pctx['artists']))] + \
+            [(f"Event {e['sl']}", ', '.join(x for x in (e['date'], e['time'], e['module'], e['institution_line']) if x)) for e in pctx['events']]
+    html = (f'<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6"><h2>{esc(org)} APR {esc(number)}</h2><p>The program has been '
+            'registered and its Artist Payment Request (APR) has been filed.</p>'
+            + ''.join(f'<p><b>{esc(k)}:</b> {esc(v)}</p>' for k, v in facts) + f'<p>{esc(org)} Team</p></div>')
+    return {'subject': f'{org} APR {number} Confirmation', 'html': html, 'text': '\n'.join([f'{org} APR {number} filed'] + [f'{k}: {v}' for k, v in facts])}
+
+
+def _after_filing(label, problems, fn, default=None):
+    """The records are saved by now. A later step that fails must not make the filing look failed (it would then be filed twice)."""
+    try:
+        return fn()
+    except Exception as e:
+        logger.exception('After filing: %s failed', label)
+        problems.append(f'{label}: {e}')
+        return default
+
+
 def file_draft(ctx, draft, media_files=None, send_email=True):
     """File one program: portal rows (one transaction), the APR PDF, coordinators, the APR email
     and the artist's thank-you. Shared by create_apr and batch filing."""
@@ -215,29 +244,31 @@ def file_draft(ctx, draft, media_files=None, send_email=True):
     apr = {'number': result['apr_number'], 'request_id': result['request_id'], 'custom_apr': result['custom_apr']}
     event_map = {i: [result['event_ids'][j] for j in js] for i, js in day_map.items()}
     pctx = apr_context(ctx, apr, filing)
-    pdf = ctx.s.pdf.render_apr(ctx.s.renderer.layout(f"layout.apr.{draft.d['program_type'] or 'single'}"), pctx)
-    fname = ctx.s.files.save('apr', f"APR_{_slug(apr['number'])}.pdf", pdf)
-    url = ctx.s.file_url('apr', fname)
-    ctx.s.gov.add_program_coordinators(apr['request_id'], result['event_ids'], draft.d['coordinators'], ctx.actor_label)
+    problems = []
+    pdf = _after_filing('APR PDF', problems, lambda: ctx.s.pdf.render_apr(ctx.s.renderer.layout(f"layout.apr.{draft.d['program_type'] or 'single'}"), pctx))
+    fname = _after_filing('Saving the APR PDF', problems, lambda: ctx.s.files.save('apr', f"APR_{_slug(apr['number'])}.pdf", pdf)) if pdf else None
+    url = ctx.s.file_url('apr', fname) if fname else None
+    _after_filing('Recording the coordinators', problems, lambda: ctx.s.gov.add_program_coordinators(
+        apr['request_id'], result['event_ids'], draft.d['coordinators'], ctx.actor_label))
     made = None
     if media_files is None and draft is ctx.draft and auto_poster_planned(ctx, draft):
-        made = make_poster(ctx, 0, interactive=False, show=False)        # shown next to the APR PDF by create_apr
-        if not made.get('ok'):
+        made = _after_filing('Making the poster', problems, lambda: make_poster(ctx, 0, interactive=False, show=False))   # shown next to the APR PDF
+        if not (made or {}).get('ok'):
             made = None
     if not ctx.setting('apr.attach_poster', True):              # admin switch: photos only
         up = ctx.state.uploads or {}
         media_files = [('uploads', f, 'photo') for f in (up.get('program_photos') or [])[:6]] if media_files is None \
             else [m for m in media_files if m[2] != 'poster']
-    media = _program_media(ctx, result['event_ids'], media_files)
+    media = _after_filing('Posters and photos', problems, lambda: _program_media(ctx, result['event_ids'], media_files), [])
     has_poster = any(a[0].startswith('event_poster') for a in media)
-    ics, n_cal = _calendar(ctx, filing, apr) if send_email else (b'', 0)
-    to = [c['email'] for c in draft.d['coordinators'] if c.get('email')]
+    ics, n_cal = _after_filing('Calendar invite', problems, lambda: _calendar(ctx, filing, apr), (b'', 0)) if send_email else (b'', 0)
+    mail = apr_recipients(ctx, draft)
     sent = {'ok': False, 'skipped': True}
     if send_email:
-        msg = ctx.s.renderer.render_email('email.apr_confirmation', email_context(ctx, dict(
+        msg = _apr_email(ctx, email_context(ctx, dict(
             pctx, has_poster=has_poster, has_calendar=bool(n_cal), calendar_events=n_cal, coordinator=filer)))
-        sent = ctx.s.mailer.send(to=to, cc=ctx.setting('apr.finance_cc', []), subject=msg['subject'], html=msg['html'], text=msg['text'],
-                                 attachments=[(f"APR_{apr['number']}.pdf", pdf, 'application/pdf')] + media
+        sent = ctx.s.mailer.send(to=mail['to'], cc=mail['cc'], subject=msg['subject'], html=msg['html'], text=msg['text'],
+                                 attachments=([(f"APR_{apr['number']}.pdf", pdf, 'application/pdf')] if pdf else []) + media
                                  + ([('SPIC_MACAY_program.ics', ics, 'text/calendar')] if n_cal else []),
                                  actor=ctx.actor_label, category='apr_confirmation')
     acks = []
@@ -254,15 +285,15 @@ def file_draft(ctx, draft, media_files=None, send_email=True):
                               'institution': first.get('institution_name'), 'date': first.get('date_display')}}):
                 acks.append(a['name'])
     ctx.s.gov.audit(ctx.actor_label, 'apr.created', apr['request_id'],
-                    {'apr_number': apr['number'], 'event_ids': result['event_ids'], 'program': program_summary(draft)})
+                    {'problems': problems, 'apr_number': apr['number'], 'event_ids': result['event_ids'], 'program': program_summary(draft)})
     for hook in (ctx.s.hooks or {}).get('apr_created', []):
         try:
             hook(result)
         except Exception as e:
             logger.warning('apr_created hook failed: %s', e)
     return {'apr': apr, 'event_ids': result['event_ids'], 'event_map': event_map, 'series_id': result.get('series_id'), 'pdf': pdf, 'pdf_file': fname,
-            'pdf_url': url, 'to': to, 'sent': sent, 'acks': acks, 'has_poster': has_poster, 'poster_made': made,
-            'attached': [f"APR_{apr['number']}.pdf"] + [a[0] for a in media] + (['SPIC_MACAY_program.ics'] if n_cal else [])}
+            'pdf_url': url, 'to': mail['to'], 'cc': mail['cc'], 'problems': problems, 'sent': sent, 'acks': acks, 'has_poster': has_poster, 'poster_made': made,
+            'attached': ([f"APR_{apr['number']}.pdf"] if pdf else []) + [a[0] for a in media] + (['SPIC_MACAY_program.ics'] if n_cal else [])}
 
 
 def _email_status(sent):
@@ -286,8 +317,7 @@ class AprSkill(Skill):
             return {'ok': False, 'error': 'The draft changed after the review. Call review_program again and get a fresh yes.'}
         if draft.d['outputs'].get('apr'):
             return {'ok': False, 'error': 'An APR has already been filed from this draft.', 'apr': draft.d['outputs']['apr']}
-        from app.skills.base import portal_issues
-        missing = [i['message'] for i in draft.issues() if i['severity'] == 'required'] + portal_issues(ctx.s, draft)
+        missing = [i['message'] for i in draft.issues() if i['severity'] == 'required'] + unmatched_issues(draft) + portal_issues(ctx.s, draft)
         if missing:
             return {'ok': False, 'missing': missing}
         if not ctx.s.writer:
@@ -300,7 +330,8 @@ class AprSkill(Skill):
                                      'emailed_to': out['to'], 'email_ok': bool(out['sent'].get('ok')), 'dry_run': bool(out['sent'].get('dry_run'))}
         draft.d['outputs']['apr'].update(has_poster=out['has_poster'], attached=out['attached'])
         draft.bump()
-        ctx.ui.artifacts.append({'type': 'pdf', 'label': f"APR {apr['number']}", 'url': out['pdf_url'], 'filename': out['pdf_file']})
+        if out['pdf_url']:
+            ctx.ui.artifacts.append({'type': 'pdf', 'label': f"APR {apr['number']}", 'url': out['pdf_url'], 'filename': out['pdf_file']})
         if out['poster_made']:
             pm = out['poster_made']
             ctx.ui.artifacts.append({'type': 'image', 'label': f"Poster, sent with APR {apr['number']}", 'url': pm['poster_url'], 'filename': pm['file']})
@@ -308,9 +339,10 @@ class AprSkill(Skill):
             from app.skills.batch import mark_filed
             mark_filed(ctx.state.batch, draft.d['batch_ref'], out)
         return {'ok': True, 'apr_number': apr['number'], 'event_ids': out['event_ids'], 'pdf_url': out['pdf_url'],
-                'email': _email_status(out['sent']), 'emailed_to': out['to'], 'artist_thanked': out['acks'],
+                'email': _email_status(out['sent']), 'emailed_to': out['to'], 'copied_to': out['cc'], 'artist_thanked': out['acks'],
                 'attached_to_email': out['attached'], 'poster_with_apr': out['has_poster'], 'next_steps': next_steps(ctx),
-                'advice': 'Tell the coordinator the APR number, that the PDF is below' + (' and that the poster went with it' if out['has_poster'] else '')
+                **({'problems': out['problems']} if out['problems'] else {}),
+                'advice': 'Tell the coordinator the APR number and what "email" says happened to the mail (never say it was sent if it failed or was a dry run), that the PDF is below' + (' and that the poster went with it' if out['has_poster'] else '')
                           + ', and offer the next steps once.'}
 
 
@@ -402,7 +434,7 @@ def _groups_from_draft(ctx, amounts, guidelines=False):
             g['amount_missing'] = True
         g['events'].append({'date': dt.format_date(e.get('date'), '%d %b %Y'),
                             'time': dt.time_range_display(e.get('start_time') or d.get('start_time'), e.get('end_time') or d.get('end_time')),
-                            'module': e.get('module') or d.get('module') or 'Programme', 'artists_text': artists_text(arts),
+                            'module': module_with_film(e.get('module') or d.get('module') or 'Programme', e), 'artists_text': artists_text(arts),
                             'art_form': main.get('art_form') or '', 'title': d.get('title') or '', 'amount': n})
         if i < len(ids):
             g['event_ids'].append(ids[i])
@@ -447,16 +479,31 @@ def _rfp_items(ctx, event_ids, amounts, emails):
     return _items(ctx, groups, emails, 'payment_request'), problems
 
 
+def _signing_coordinator(ctx):
+    """Who a Request for Payment is from: the coordinator asking for it (the filer, else the signed-in user)."""
+    return ctx.draft.filer() or {k: (ctx.state.user or {}).get(k) for k in ('name', 'email', 'chapter')}
+
+
+def _signatory(ctx):
+    c = _signing_coordinator(ctx)
+    if (c.get('name') or '').strip():
+        return {'name': c['name'].strip(), 'title': ', '.join(x for x in ('Coordinator', c.get('chapter')) if x)}
+    return {'name': ctx.setting('rfp.signatory_name', ''), 'title': ctx.setting('rfp.signatory_title', '')}
+
+
 def _render_rfp(ctx, item):
     layout = ctx.s.renderer.layout('layout.rfp')
     program = {'title': ctx.draft.d.get('title') or ''}
     lines = []
     for i, e in enumerate(item['events'], 1):
-        desc = ctx.s.renderer.text(layout.get('description', ''), {'program': program, 'e': e}).strip()
+        if e['artists_text']:
+            desc = ctx.s.renderer.text(layout.get('description', ''), {'program': program, 'e': e}).strip()
+        else:                                           # a film screening has no artist: "Cinema Classic: Pather Panchali"
+            desc = e.get('title') if item.get('source') == 'db' and e.get('title') else ' - '.join(x for x in (program['title'], e['module']) if x)
         lines.append({'sl': i, 'description': re.sub(r'\s+', ' ', desc or f"{e['module']} by {e['artists_text']}"),
                       'date': e['date'], 'amount': f"Rs {tu.inr(e['amount'])}" if e['amount'] else '-'})
     rctx = {'org': ctx.s.org(), 'bank': bank_context(ctx.setting), 'institution': item['institution'], 'program': program,
-            'signatory': {'name': ctx.setting('rfp.signatory_name', ''), 'title': ctx.setting('rfp.signatory_title', '')},
+            'signatory': _signatory(ctx),
             'invoice_date': date.today().strftime('%d %b %Y'), 'line_items': lines, 'amount_inr': item['amount_inr'] or '0',
             'amount_words': tu.amount_in_words(item['amount']) if item['amount'] else ''}
     return ctx.s.files.save('rfp', f"RFP_{_slug(item['institution']['name'])}_{_stamp()}.pdf", ctx.s.pdf.render_rfp(layout, rctx))
@@ -522,7 +569,7 @@ class PaymentsSkill(Skill):
             it.update(pdf_file=fname, pdf_url=ctx.s.file_url('rfp', fname),
                       attachments=[{'kind': 'rfp', 'file': fname, 'name': 'Request_for_Payment.pdf'}] + poster)
             msg = ctx.s.renderer.render_email('email.payment_request', email_context(ctx, {
-                'institution': it['institution'], 'events': it['events'], 'amount_inr': it['amount_inr'] or '0',
+                'institution': it['institution'], 'events': it['events'], 'amount_inr': it['amount_inr'] or '0', 'coordinator': _signing_coordinator(ctx),
                 'amount_words': tu.amount_in_words(it['amount']) if it['amount'] else '', 'reference': it['reference'],
                 'feedback_url': ctx.setting('rfp.feedback_form_url', ''), 'bank': bank_context(ctx.setting), 'has_poster': bool(poster)}))
             it.update(subject=msg['subject'], html=msg['html'], text=msg['text'])
@@ -698,16 +745,16 @@ def _poster_after_filing(ctx, res, event_index):
     _link_media(ctx, ids, [{'bytes': res['jpg'], 'filename': 'event_poster_made.jpg', 'mime_type': 'image/jpeg'}], keep_existing=True)
     if apr.get('has_poster'):
         return {'kept_with_program': True}
-    coords = [c['email'] for c in ctx.draft.d['coordinators'] if c.get('email')]
+    mail = apr_recipients(ctx)
     pctx = apr_context(ctx, {'number': apr['number'], 'request_id': apr.get('request_id') or ''})
     msg = ctx.s.renderer.render_email('email.apr_poster', email_context(ctx, dict(pctx, coordinator=ctx.draft.filer() or {})))
     atts = [{'kind': 'poster', 'file': res['file'], 'name': 'program_poster.jpg'}]
     if apr.get('pdf_file'):
         atts.append({'kind': 'apr', 'file': apr['pdf_file'], 'name': f"APR_{apr['number']}.pdf"})
-    item = {'item_id': 'i1', 'institution': {'name': f"Coordinators of APR {apr['number']}"}, 'to': coords[0] if coords else '',
-            'cc': coords[1:] + list(ctx.setting('apr.finance_cc', []) or []), 'events': [], 'event_ids': ids, 'amount': 0, 'amount_inr': '',
-            'reference': f"APR {apr['number']}", 'poster_image': None, 'status': 'ready' if coords else 'needs_email',
-            'problem': '' if coords else 'No coordinator email on this program', 'subject': msg['subject'], 'html': msg['html'],
+    item = {'item_id': 'i1', 'institution': {'name': f"Coordinators of APR {apr['number']}"}, 'to': (mail['to'] or [''])[0],
+            'cc': mail['to'][1:] + mail['cc'], 'events': [], 'event_ids': ids, 'amount': 0, 'amount_inr': '',
+            'reference': f"APR {apr['number']}", 'poster_image': None, 'status': 'ready' if mail['to'] else 'needs_email',
+            'problem': '' if mail['to'] else 'No coordinator email on this program', 'subject': msg['subject'], 'html': msg['html'],
             'text': msg['text'], 'attachments': atts}
     out = _outbox(ctx, 'apr_poster', f"Send the poster with APR {apr['number']}", [item], [])
     return {'kept_with_program': True, 'email_prepared': True, 'confirmation_id': out['confirmation_id'],
@@ -751,6 +798,7 @@ POSTER_PROMPT = """You are reading a SPIC MACAY program poster to pre-fill progr
  "events": [{"date": "YYYY-MM-DD", "end_date": "YYYY-MM-DD only for a workshop or intensive running on consecutive days",
              "start_time": "HH:MM", "end_time": "HH:MM", "institution": "...", "city": "...", "state": "...", "venue": "hall or room",
              "module": "Concert | Lecture Demonstration | Workshop | Baithak | Yoga | Cinema Classic | ...",
+             "film": "title of the film being screened (Cinema Classic only, else null)",
              "artist": "who performs or teaches in this session (needed when sessions have different artists)", "art_form": "...",
              "accompanying": [{"name": "...", "art_form": "..."}]}],
  "contacts": [{"name": "...", "phone": "..."}], "notes": "anything else useful"}
@@ -790,11 +838,12 @@ def vision_json(ctx, image_b64, mime, prompt):
 
 
 def _resolve_artist(ctx, name, art_form, role, event_index=None):
+    """Match one printed name; when it is not a clear match it stays on the program and the choices are shown."""
     r = ctx.s.index.search_artists(name, art_form)
     best = r['best']
     if best and not best['flags']:
         ctx.draft.set_artist(dict(best, artist_id=best['tid'], art_form=art_form or best['art_form'],
-                                  has_photo=bool(ctx.s.poster and ctx.s.poster.stored_artist_photo_path(best['tid']))), role, event_index)
+                                  has_photo=bool(ctx.s.poster and ctx.s.poster.stored_artist_photo_path(best['tid']))), role, event_index, said=name)
         return {'name': best['name'], 'role': role, 'status': 'matched'}
     ctx.draft.set_artist({'name': name, 'art_form': art_form}, role, event_index)
     if r['matches']:
@@ -810,21 +859,33 @@ def apply_poster_extraction(ctx, data):
     d.set_program({k: v for k, v in {'program_type': ptype if ptype in PROGRAM_TYPES else None, 'title': data.get('title'),
                                       'module': data.get('module'), 'chapter': data.get('chapter')}.items() if v})
     summary = {'program_type': d.d['program_type'], 'artists': [], 'events': []}
-    main = data.get('main_artist') or {}
-    if main.get('name') and ptype != 'virasat':
-        summary['artists'].append(_resolve_artist(ctx, main['name'], main.get('art_form'), 'main'))
-    for acc in (data.get('accompanying') or [])[:6]:
-        if acc.get('name'):
+    main, events, notes = data.get('main_artist') or {}, data.get('events') or [], []
+    named = lambda xs: [a for a in (xs or [])[:6] if a.get('name')]                                 # noqa: E731
+    mains = [n.strip() for n in (main.get('name') or '').split(';') if n.strip()]      # "A; B" on a double bill is two people
+    # Sessions with different main artists (a Virasat, or a double bill) each get their own artist, and their own accompanists
+    # when the poster says who they are.
+    per_session = ptype == 'virasat' or len({(e.get('artist') or '').strip().lower() for e in events} - {''}) > 1 \
+        or 2 <= len(mains) <= len(events)
+    own_acc = per_session and any(named(e.get('accompanying')) for e in events)
+    if mains and not per_session:
+        summary['artists'].append(_resolve_artist(ctx, mains[0], main.get('art_form'), 'main'))
+        if len(mains) > 1:
+            notes.append(f"The poster also names {', '.join(mains[1:])} as main: ask whether they are a separate session.")
+    if not own_acc:
+        for acc in named(data.get('accompanying')):
             summary['artists'].append(_resolve_artist(ctx, acc['name'], acc.get('art_form'), 'accompanying'))
-    events = data.get('events') or []
-    rows = add_events_impl(ctx, [{k: e.get(k) for k in ('date', 'institution', 'city', 'state', 'start_time', 'end_time', 'module') if e.get(k)}
+    rows = add_events_impl(ctx, [{k: e.get(k) for k in ('date', 'institution', 'city', 'state', 'start_time', 'end_time', 'module', 'film') if e.get(k)}
                                  for e in events], replace_existing=bool(events))
-    if ptype == 'virasat':
-        for row, e in zip(rows, events):
-            if e.get('artist'):
-                summary['artists'].append(_resolve_artist(ctx, e['artist'], e.get('art_form'), 'main', row['event_index']))
+    for n, (row, e) in enumerate(zip(rows, events) if per_session else []):
+        artist = e.get('artist') or (mains[n] if ptype != 'virasat' and n < len(mains) else None)
+        if artist:
+            summary['artists'].append(_resolve_artist(ctx, artist, e.get('art_form'), 'main', row['event_index']))
+        for acc in named(e.get('accompanying')):
+            summary['artists'].append(_resolve_artist(ctx, acc['name'], acc.get('art_form'), 'accompanying', row['event_index']))
+    if per_session and not own_acc and len(events) > 1 and named(data.get('accompanying')):
+        notes.append('The poster does not say which accompanist plays in which session, so they are listed in every one: ask, and remove the others.')
     summary['events'] = rows
-    return {'ok': True, 'summary': summary, 'notes': data.get('notes')}
+    return {'ok': True, 'summary': summary, 'notes': ' '.join(x for x in [str(data.get('notes') or '')] + notes if x) or None}
 
 
 def extract_poster(ctx, image_b64, mime):
@@ -915,6 +976,21 @@ class BankSkill(Skill):
     key, title = 'bank', 'Bank details'
     description = 'Optional bank details for artists and institutions, read from a cancelled cheque photo and checked.'
 
+    @staticmethod
+    def _program_artist(ctx, name=None, role=None):
+        """The one artist of this program meant by a name or a role; never a guess, since the account is saved to their record."""
+        pool = [a for a in ctx.draft.all_artists() if a.get('artist_id')]
+        if name:
+            q = tu.person_tokens(name)[0]
+            hits = [a for a in pool if tu.name_similarity(q, tu.person_tokens(a['name'])[0]) >= 0.86]
+        else:
+            hits = [a for a in pool if not role or a.get('role') == role]
+        if len(hits) == 1:
+            return hits[0], None
+        if hits:
+            return None, {'ok': False, 'error': 'Which artist is this account for? ' + ', '.join(a['name'] for a in hits) + '.'}
+        return None, {'ok': False, 'error': f'"{name}" is not on this program yet: select the artist first.' if name else 'Select the artist first.'}
+
     @tool('validate_ifsc', 'Check an IFSC code and look up its bank and branch.', {'ifsc': S}, required=('ifsc',))
     def validate_ifsc(self, ctx, ifsc):
         code = re.sub(r'\s', '', ifsc).upper()
@@ -926,20 +1002,33 @@ class BankSkill(Skill):
         return {'ok': True, 'ifsc': code, 'bank': (info or {}).get('BANK'), 'branch': (info or {}).get('BRANCH'),
                 'city': (info or {}).get('CITY'), 'checked_online': info is not None}
 
-    @tool('save_bank_details', 'Save bank details for an artist or institution (optional; only when the coordinator gives them).',
-          {'entity': {'type': 'string', 'enum': ['artist', 'institution']}, 'entity_id': I, 'bank_name': S,
-           'account_number': S, 'ifsc_code': S}, required=('entity', 'entity_id', 'account_number', 'ifsc_code'))
-    def save_bank_details(self, ctx, entity, entity_id, account_number, ifsc_code, bank_name=None):
+    @tool('save_bank_details', 'Save bank details for an artist or institution (optional; only when the coordinator gives them). Every '
+          'artist, accompanying artists too, has an account of their own: give artist_name (someone on this program) or entity_id.',
+          {'entity': {'type': 'string', 'enum': ['artist', 'institution']}, 'entity_id': I, 'artist_name': S, 'bank_name': S,
+           'account_number': S, 'ifsc_code': S}, required=('entity', 'account_number', 'ifsc_code'))
+    def save_bank_details(self, ctx, entity, account_number, ifsc_code, entity_id=None, artist_name=None, bank_name=None):
+        if entity == 'artist' and not entity_id:
+            art, err = self._program_artist(ctx, artist_name)
+            if err:
+                return err
+            entity_id = art['artist_id']
+        if not entity_id:
+            return {'ok': False, 'error': 'Select the artist or institution first.'}
         return _save_bank(ctx, entity, entity_id, bank_name, account_number, ifsc_code)
 
     @tool('request_cheque_upload', 'Ask for a photo of a cancelled cheque; bank details are read from it and shown for confirmation.',
           {'entity': {'type': 'string', 'enum': ['artist', 'institution']}, 'entity_id': I,
+           'artist_name': {'type': 'string', 'description': 'Whose cheque it is, by name: every accompanying artist has an account of their own'},
            'role': {'type': 'string', 'enum': ['main', 'accompanying']}})
-    def request_cheque_upload(self, ctx, entity='artist', entity_id=None, role='main'):
+    def request_cheque_upload(self, ctx, entity='artist', entity_id=None, role='main', artist_name=None):
         name = None
         if entity == 'artist' and not entity_id:
-            a = next((x for x in ctx.draft.all_artists() if x.get('role') == role and x.get('artist_id')), None)
-            entity_id, name = (a or {}).get('artist_id'), (a or {}).get('name')
+            a, err = self._program_artist(ctx, artist_name, role)
+            if err:
+                return err
+            entity_id, name = a['artist_id'], a['name']
+        elif entity == 'artist':
+            name = (ctx.s.index.get_artist(entity_id) or {}).get('name')
         elif entity == 'institution' and not entity_id and ctx.draft.d['events']:
             e = ctx.draft.d['events'][0]
             entity_id, name = e.get('institution_id'), e.get('institution_name')

@@ -20,7 +20,7 @@ PROGRAM_FIELDS = ('program_type', 'title', 'module', 'start_time', 'end_time', '
                   'payment_required', 'audience_default')
 EVENT_FIELDS = ('date', 'end_date', 'start_time', 'end_time', 'module', 'institution_id', 'institution_name', 'city', 'state',
                 'contact_name', 'contact_phone', 'institution_email', 'audience_students', 'audience_other',
-                'contribution', 'venue', 'notes')
+                'contribution', 'venue', 'notes', 'film')
 OUTPUT_KEYS = ('apr', 'poster', 'payment_request', 'guidelines')
 MAX_DAYS = 14     # longest date range expanded into daily rows; longer is almost certainly a typo
 _MODULE_ALIASES = {
@@ -56,6 +56,17 @@ def normalize_module(v):
         if any(w in key for w in words):
             return name
     return s.title()
+
+
+def is_screening(draft_dict, e):
+    """A Cinema Classic event: it is about its film, so it needs no artist."""
+    return 'cinema' in str(e.get('module') or draft_dict.get('module') or '').lower()
+
+
+def module_with_film(name, e):
+    """'Cinema Classic: Pather Panchali' for a screening whose film is known, else the module as it is."""
+    film = (e.get('film') or '').strip()
+    return f'{name}: {film}' if film and 'cinema' in str(name or '').lower() else (name or '')
 
 
 def span_days(e):
@@ -99,6 +110,18 @@ def _same_artist(a, b):
     if a.get('artist_id') and b.get('artist_id'):
         return str(a['artist_id']) == str(b['artist_id'])
     return tu.normalize(a.get('name')) == tu.normalize(b.get('name'))
+
+
+def _put(arts, art, said=None):
+    """Add `art` to a list. A name typed or printed on a poster that was not matched yet is REPLACED by the artist chosen for it,
+    so choosing someone settles the entry instead of leaving an unmatched twin (which the portal record would silently leave out)."""
+    def twin(x):
+        return bool(art.get('artist_id')) and not x.get('artist_id') and \
+            (tu.same_person_name(x.get('name'), art.get('name')) or bool(said and tu.same_person_name(x.get('name'), said)))
+    at = next((i for i, x in enumerate(arts) if twin(x)), None)
+    if at is not None:
+        return [art if i == at else x for i, x in enumerate(arts) if i == at or not (twin(x) or _same_artist(x, art))]
+    return arts if any(_same_artist(art, x) for x in arts) else arts + [art]
 
 
 def artists_text(arts) -> str:
@@ -314,7 +337,8 @@ class ProgramDraft:
                 out.append(a)
         return out
 
-    def set_artist(self, a, role='main', event_index=None):
+    def set_artist(self, a, role='main', event_index=None, said=None):
+        """said: the name as typed or printed, when the artist chosen for it is spelled differently."""
         art = self.make_artist(a, role)
         if event_index is not None:
             ev = self.event(event_index)
@@ -323,15 +347,33 @@ class ProgramDraft:
             if art['role'] == 'main':
                 ev['artists'] = [x for x in ev['artists'] if x['role'] != 'main']
                 ev['artists'].insert(0, art)
-            elif not any(_same_artist(art, x) for x in ev['artists']):
-                ev['artists'].append(art)
+            else:
+                ev['artists'] = _put(ev['artists'], art, said)
         elif art['role'] == 'main':
             self.d['main_artist'] = art
             self.d['accompanying'] = [x for x in self.d['accompanying'] if not _same_artist(x, art)]
-        elif not any(_same_artist(art, x) for x in self.d['accompanying']):
-            self.d['accompanying'].append(art)
+        else:
+            self.d['accompanying'] = _put(self.d['accompanying'], art, said)
+        if art['artist_id']:
+            self._settle_twins(art, said)
         self.bump()
         return art
+
+    def _settle_twins(self, art, said=None):
+        """The same unmatched name elsewhere in the program is the same person: it takes the match too, keeping its own role."""
+        def fix(x):
+            same = x and not x.get('artist_id') and (tu.same_person_name(x.get('name'), art['name']) or
+                                                     bool(said and tu.same_person_name(x.get('name'), said)))
+            return dict(copy.deepcopy(art), role=x['role']) if same else x
+        self.d['main_artist'] = fix(self.d['main_artist'])
+        self.d['accompanying'] = [fix(x) for x in self.d['accompanying']]
+        for ev in self.d['events']:
+            if ev.get('artists') is not None:
+                ev['artists'] = [fix(x) for x in ev['artists']]
+
+    def unmatched_artists(self):
+        """Names on the program that are not a directory record: the portal keeps artists by id, so these would be left out of it."""
+        return [a for a in self.all_artists() if not a.get('artist_id')]
 
     def remove_artist(self, ref, event_index=None) -> bool:
         probe = {'artist_id': ref if str(ref).isdigit() else None, 'name': ref}
@@ -386,6 +428,13 @@ class ProgramDraft:
         self.bump()
         return len(self.d['coordinators']) < before
 
+    def set_mail(self, to=None, cc=None):
+        """E-mail IDs the coordinator typed for this program's APR email. An empty list goes back to the coordinators."""
+        for key, v in (('mail_to', to), ('mail_cc', cc)):
+            if v is not None:
+                self.d[key] = list(v)
+        self.bump()
+
     def filer(self):
         cs = self.d['coordinators']
         return next((c for c in cs if c.get('role') == 'filer'), cs[0] if cs else None)
@@ -397,7 +446,7 @@ class ProgramDraft:
             out.append(_issue('program_type', 'Program type: single, Virasat (one institution) or circuit (several institutions)'))
         if not evs:
             out.append(_issue('events', 'Circuit stops: date and institution for each' if t == 'circuit' else 'Date and institution'))
-            if not self.d['main_artist'] and t != 'virasat':
+            if not self.d['main_artist'] and t != 'virasat' and not is_screening(self.d, {}):
                 out.append(_issue('main_artist', 'Main artist'))
         if t == 'circuit' and len(evs) == 1:
             out.append(_issue('events', 'A circuit usually has two or more stops', 'warning'))
@@ -413,7 +462,10 @@ class ProgramDraft:
                 out.append(_issue(f'events.{i}.institution', f'Institution for event {n}', event_index=i))
             elif not e.get('institution_id'):
                 out.append(_issue(f'events.{i}.institution', f'Event {n}: pick the matching institution for "{e["institution_name"]}" or add it to the directory', 'required', i))
-            if not any(a.get('role') == 'main' for a in self.effective_artists(e)):
+            if is_screening(self.d, e):
+                if not e.get('film'):
+                    out.append(_issue(f'events.{i}.film', f'Film being screened at event {n}', event_index=i))
+            elif not any(a.get('role') == 'main' for a in self.effective_artists(e)):
                 if t == 'virasat':
                     out.append(_issue(f'events.{i}.artists', f'Artist for event {n}', event_index=i))
                 else:
@@ -451,7 +503,8 @@ class ProgramDraft:
         evs = self.d['events']
         checks = [bool(self.d['program_type']),
                   bool(self.d['module']) or (bool(evs) and all(e.get('module') for e in evs)),
-                  all(any(a.get('role') == 'main' for a in self.effective_artists(e)) for e in evs) if evs else bool(self.d['main_artist']),
+                  all(is_screening(self.d, e) or any(a.get('role') == 'main' for a in self.effective_artists(e)) for e in evs) if evs
+                  else bool(self.d['main_artist']),
                   bool(evs) and all(e.get('date') for e in evs),
                   bool(evs) and all(e.get('institution_id') for e in evs),
                   any(c.get('email') for c in self.d['coordinators'])]
@@ -472,7 +525,9 @@ class ProgramDraft:
             place = ', '.join(x for x in (e.get('institution_name'), e.get('city')) if x)
             extra = []
             if e.get('module') and e.get('module') != d['module']:
-                extra.append(e['module'])
+                extra.append(module_with_film(e['module'], e))
+            elif e.get('film') and is_screening(d, e):
+                extra.append(f"film: {e['film']}")
             if e.get('artists') is not None:
                 extra.append(artists_text(e['artists']))
             c = e.get('contribution')

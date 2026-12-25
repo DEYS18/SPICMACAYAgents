@@ -20,7 +20,14 @@ kum guru prof professor begum mr mrs ms miss janab thiru tmt selvi acharya aacha
 maestro sh kalaimamani padmashri padmasri padmabhushan padmavibhushan
 """.split())
 PADMA_FOLLOWERS = frozenset({'shri', 'sri', 'shree', 'bhushan', 'vibhushan', 'bhusan', 'vibhusan'})
-TRAILING_HONORIFICS = frozenset({'ji', 'saheb', 'sahab', 'sahib', 'garu', 'avargal'})
+TRAILING_HONORIFICS = frozenset({'ji', 'saheb', 'sahab', 'sahib', 'garu', 'avargal', 'sir', 'madam', 'maam', 'bhai', 'bhaiya',
+                                 'didi', 'bhaisaab'})
+MORE_LEADING_HONORIFICS = frozenset('sir madam maam shriman shrimaan sushri sau km fr rev adv sangeetacharya sangeetkalanidhi'.split())
+TWO_WORD_TITLES = frozenset({('sangeet', 'kalanidhi'), ('sangeet', 'martand'), ('sangeet', 'acharya'), ('sangeet', 'samrat'),
+                             ('sangeet', 'ratna'), ('sur', 'samrat'), ('sur', 'samraat'), ('natya', 'acharya'), ('kala', 'ratna'),
+                             ('kala', 'ratan'), ('guru', 'ji')})
+# Endings glued onto a first name ("Hariprasadji", "Jayeshbhai"): tried as another reading of a SEARCH, never applied to the directory
+GLUED_SUFFIXES = ('ji', 'saheb', 'sahab', 'sahib', 'bhai', 'bhaiya', 'didi', 'garu')
 DECEASED_MARKERS = frozenset({'late', 'swargiya', 'svargiya', 'swargeeya', 'svargeeya'})
 
 # ── Indic scripts → Latin ─────────────────────────────────────────────────────
@@ -258,15 +265,42 @@ def person_tokens(name: str) -> Tuple[List[str], dict]:
             del toks[:3]
             if len(toks) > 1 and toks[0] in ('awardee', 'award'):
                 toks.pop(0)
-        elif t0 in LEADING_HONORIFICS:
+        elif len(toks) > 2 and (t0, toks[1]) in TWO_WORD_TITLES:
+            del toks[:2]
+        elif t0 in LEADING_HONORIFICS or t0 in MORE_LEADING_HONORIFICS:
             toks.pop(0)
+        elif len(t0) > 3 and t0.endswith('ji') and (t0[:-2] in LEADING_HONORIFICS or t0[:-2] in MORE_LEADING_HONORIFICS):
+            toks.pop(0)                             # "Panditji Hariprasad Chaurasia"
+        elif t0 == 'ji':
+            toks.pop(0)                             # "Ustad ji Zakir Hussain"
         else:
             break
     while len(toks) > 1 and toks[-1] in TRAILING_HONORIFICS:
         toks.pop()
     if len(toks) > 1 and toks[-1] in DECEASED_MARKERS:
         flags['deceased'] = True; toks.pop()
+    if len(toks) > 1 and 'ji' in toks:              # "Zakir ji Hussain": never part of a name
+        toks = [t for t in toks if t != 'ji'] or toks
     return toks, flags
+
+
+def person_search_variants(name) -> List[List[str]]:
+    """Every reading of a typed name a search should try: the cleaned words, then the same words without an ending glued on
+    ("Hariprasadji Chaurasia" -> "Hariprasad Chaurasia"). The best-scoring reading wins."""
+    base = person_tokens(name)[0]
+    out, stripped = [base], []
+    for t in base:
+        suf = next((x for x in GLUED_SUFFIXES if len(t) >= len(x) + 3 and t.endswith(x)), None)
+        stripped.append(t[:-len(suf)] if suf else t)
+    if stripped != base:
+        out.append(stripped)
+    return out
+
+
+def same_person_name(a, b) -> bool:
+    """The same name once titles are ignored: "Pt. Suresh Talwalkar" is "Suresh Talwalkar"."""
+    x = person_tokens(a or '')[0]
+    return bool(x) and x == person_tokens(b or '')[0]
 
 
 def split_multi(value) -> List[str]:
@@ -339,6 +373,67 @@ def institution_tokens(text: str) -> List[str]:
                 out.append(t)
         i += 1
     return out
+
+
+# ── Short forms: "NSD" and "National School of Drama" are one institution ─────
+def institution_acronyms(name, city='') -> set:
+    """The short forms a name is commonly written as: its initials with and without the city or campus words and the last word,
+    from the name as written and with its abbreviations expanded."""
+    city_words = set(normalize(city).split())
+    city_words |= {CITY_ALIASES[w] for w in city_words if w in CITY_ALIASES}
+    out = set()
+    for toks in (normalize(name).split(), institution_tokens(name)):
+        no_place = [t for t in toks if t not in city_words and t not in CAMPUS_WORDS]
+        for v in (toks, no_place, toks[:-1], no_place[:-1]):
+            a = ''.join(t[0] for t in v if t not in _STOP and not t.isdigit())
+            if 2 <= len(a) <= 10:
+                out.add(a)
+    return out
+
+
+def short_form_candidates(text) -> List[str]:
+    """Words that may be a short form: 3 to 8 letters, or letters typed apart ("N S D", "I.I.T.")."""
+    toks = normalize(text).split()
+    out, run = [t for t in toks if re.fullmatch('[a-z]{3,8}', t)], []
+    for t in toks + ['']:
+        if len(t) == 1 and t.isalpha():
+            run.append(t)
+            continue
+        if len(run) >= 2:
+            out.append(''.join(run))
+        run = []
+    return out
+
+
+def written_short_forms(name) -> List[str]:
+    """Upper-case words of a stored name that are short forms: "NSD, Delhi" -> nsd."""
+    found = re.findall(r'(?<![A-Za-z])(?:[A-Z]\.?){3,8}(?![A-Za-z])', str(name or ''))
+    return [w for w in (x.replace('.', '').lower() for x in found) if len(w) >= 3]
+
+
+def abbreviates_to(name, short, other_words) -> bool:
+    """`name` written out shortens to `short`, and a last word left out of it ("... Delhi") is found among the other record's
+    words: "IIT Delhi" and "IIT Bhilai" both shorten to IIT without being one place."""
+    for toks in ([t for t in normalize(name).split() if t not in _STOP], institution_tokens(name)):
+        toks = [t for t in toks if t not in CAMPUS_WORDS]
+        if ''.join(t[0] for t in toks) == short:
+            return True
+        if ''.join(t[0] for t in toks[:-1]) == short and (not other_words or any(token_sim(toks[-1], w) >= 0.9 for w in other_words)):
+            return True
+    return False
+
+
+def same_by_short_form(a, b, city_a='', city_b='') -> bool:
+    """One name is the other's short form, in the same place (a record without a city counts as the same place)."""
+    ca, cb = institution_tokens(city_a or ''), institution_tokens(city_b or '')
+    if ca and cb and not set(ca) & set(cb):
+        return False
+    raw, known = normalize(a).split(), institution_tokens(b) + cb
+    for c in short_form_candidates(a):
+        rest = institution_tokens(' '.join(t for t in raw if t != c and len(t) > 1))
+        if c in institution_acronyms(b, city_b) and all(any(token_sim(t, w) >= 0.9 for w in known) for t in rest):
+            return True
+    return any(abbreviates_to(a, w, [t for t in known if t != w]) for w in written_short_forms(b))
 
 
 def plain_tokens(text: str) -> List[str]:

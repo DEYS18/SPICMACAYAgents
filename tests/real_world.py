@@ -96,7 +96,7 @@ POSTERS = [
         'program_type': 'virasat', 'title': 'Virasat 2026', 'module': 'Classic Movie Screening', 'chapter': 'VNIT Nagpur Chapter',
         'main_artist': None,
         'events': [{'date': '2026-09-26', 'start_time': '14:30', 'institution': 'VNIT Nagpur', 'city': 'Nagpur', 'venue': 'Auditorium',
-                    'module': 'Cinema Classic', 'artist': None}], 'notes': 'Shatranj Ke Khilari'}),
+                    'module': 'Cinema Classic', 'film': 'Shatranj Ke Khilari', 'artist': None}]}),
     ('PHOTO-2026-09-28-09-52-51.jpg', {
         'program_type': 'single', 'module': 'Hindustani Vocal Concert', 'chapter': 'Heritage Club of BITSoM',
         'main_artist': {'name': 'Begum Parween Sultana', 'art_form': 'Hindustani Vocal'},

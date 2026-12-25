@@ -8,7 +8,9 @@ import re
 
 from app.agents.draft import PROGRAM_FIELDS, PROGRAM_TYPES, ProgramDraft
 from app.core import text_utils as tu
-from app.skills.base import Skill, notify, program_summary, tool
+from app.search import places
+from app.skills.base import (EMAIL_RE, Skill, already_in_portal, apr_recipients, notify, portal_issues, program_summary, tool,
+                             unmatched_issues)
 
 logger = logging.getLogger(__name__)
 S, I, B = {'type': 'string'}, {'type': 'integer'}, {'type': 'boolean'}
@@ -21,6 +23,7 @@ EVENT_PROPS = {
     'end_time': S, 'module': S,
     'contribution': {'type': 'string', 'description': "Institution's contribution, e.g. 23000 or NIL"},
     'audience_students': I, 'audience_other': I, 'venue': S, 'notes': S,
+    'film': {'type': 'string', 'description': 'Title of the film, for a Cinema Classic screening'},
 }
 EDIT_EVENT_PROPS = {k: v for k, v in EVENT_PROPS.items() if k not in ('institution', 'city', 'state')}
 
@@ -167,24 +170,24 @@ class ProgramSkill(Skill):
           'create_apr. Always call this before filing.')
     def review_program(self, ctx):
         from app.agents import outputs_plan
-        from app.skills.base import portal_issues
         if outputs_plan.apr_on_hold(ctx.draft):
             return {'ready': False, 'on_hold': True,
                     'advice': 'The coordinator asked for something else first and has not asked for the APR yet. Deliver what they '
                               'asked for, then offer the APR (see WHAT TO DELIVER FIRST). On a yes, call set_outputs with apr=true '
                               'and then review_program again.'}
         issues = ctx.draft.issues()
-        req = [i['message'] for i in issues if i['severity'] == 'required'] + portal_issues(ctx.s, ctx.draft)
-        warn = [i['message'] for i in issues if i['severity'] == 'warning']
+        req = [i['message'] for i in issues if i['severity'] == 'required'] + unmatched_issues(ctx.draft) + portal_issues(ctx.s, ctx.draft)
+        warn = [i['message'] for i in issues if i['severity'] == 'warning'] + already_in_portal(ctx.s, ctx.draft)
         if req:
             return {'ready': False, 'missing': req, 'warnings': warn}
         cid = ctx.state.new_confirmation('create_apr', rev=ctx.draft.d['rev'])
         summary = ctx.draft.summary_markdown()
-        sends = _apr_email_contents(ctx)
+        sends, mail = _apr_email_contents(ctx), apr_recipients(ctx)
         ctx.ui.cards.append({'type': 'review', 'confirmation_id': cid, 'title': 'Ready to file the APR',
-                             'summary': summary, 'warnings': warn, 'button': 'File APR', 'sends': sends})
+                             'summary': summary, 'warnings': warn, 'button': 'File APR', 'sends': sends, 'mail': mail})
         return {'ready': True, 'confirmation_id': cid, 'summary': summary, 'warnings': warn, 'apr_email_will_carry': sends,
-                'next': 'Show the summary; on a clear yes call create_apr with this confirmation_id.'}
+                'mail': mail, 'next': 'Show the summary and the email IDs the APR will go to (mail.to, mail.cc; they may change them: '
+                                      'set_apr_mail); on a clear yes call create_apr with this confirmation_id.'}
 
     @tool('reset_draft', 'Start a fresh program draft (keeps the coordinators).', {'keep_coordinators': B})
     def reset_draft(self, ctx, keep_coordinators=True):
@@ -256,7 +259,7 @@ class ArtistsSkill(Skill):
                'matches': [{k: m.get(k) for k in ('tid', 'name', 'art_form', 'city', 'state', 'band', 'flags')} for m in matches]}
         best = res['best']
         if best and role and not best['flags']:
-            sel = self.select_artist(ctx, artist_id=best['tid'], role=role, event_index=event_index)
+            sel = self.select_artist(ctx, artist_id=best['tid'], role=role, event_index=event_index, said=name)
             out.update({k: v for k, v in sel.items() if k != 'ok'})
             out['advice'] = 'Selected automatically (one strong match). Confirm it in one line and continue.'
             return out
@@ -283,9 +286,10 @@ class ArtistsSkill(Skill):
     @tool('select_artist', 'Put a directory artist on the program (or on one event with event_index).',
           {'artist_id': I, 'role': {'type': 'string', 'enum': ['main', 'accompanying']}, 'event_index': I,
            'art_form': {'type': 'string', 'description': 'Which art form applies, when the artist has several'},
+           'said': {'type': 'string', 'description': 'The name as typed or printed on the poster, when it is spelled differently'},
            'acknowledge_flags': {'type': 'boolean', 'description': 'True only if the user confirmed a flagged record is right'}},
           required=('artist_id',))
-    def select_artist(self, ctx, artist_id, role='main', event_index=None, art_form=None, acknowledge_flags=False):
+    def select_artist(self, ctx, artist_id, role='main', event_index=None, art_form=None, acknowledge_flags=False, said=None):
         rec = ctx.s.index.get_artist(artist_id)
         if not rec:
             return {'ok': False, 'error': f'No artist with ID {artist_id} in the directory.'}
@@ -297,7 +301,7 @@ class ArtistsSkill(Skill):
         has_photo = bool(ctx.s.poster and ctx.s.poster.stored_artist_photo_path(rec['tid']))
         flags = [f for f in rec['flags'] if f != 'deceased'] if acknowledge_flags else rec['flags']
         art = ctx.draft.set_artist(dict(rec, artist_id=rec['tid'], art_form=form, has_photo=has_photo, flags=flags),
-                                   role or 'main', event_index)
+                                   role or 'main', event_index, said=said)
         out = {'ok': True, 'selected': {'artist_id': rec['tid'], 'name': rec['name'], 'art_form': form, 'role': art['role'],
                                         'city': rec['city']},
                'has_photo': has_photo, 'bank_details_on_file': rec['has_bank']}
@@ -313,13 +317,19 @@ class ArtistsSkill(Skill):
         return {'ok': ctx.draft.remove_artist(name, event_index)}
 
     @tool('add_artist', 'Add an artist who is not in the directory. Ask first whether they are the main or an '
-          'accompanying artist. The record is provisional until the Artist Care Group approves it.',
+          'accompanying artist, and for their city and state (the state is filled in when the city is well known). The record is provisional until the Artist Care Group approves it.',
           {'name': S, 'art_form': S, 'role': {'type': 'string', 'enum': ['main', 'accompanying']}, 'city': S, 'state': S,
            'email': S, 'phone': S, 'artist_grade': S, 'bank_name': S, 'account_number': S, 'ifsc_code': S,
            'event_index': I, 'force': {'type': 'boolean', 'description': 'Add even though a similar name exists'}},
           required=('name', 'art_form', 'role'))
     def add_artist(self, ctx, name, art_form, role, city=None, state=None, email=None, phone=None, artist_grade=None,
                    bank_name=None, account_number=None, ifsc_code=None, event_index=None, force=False):
+        state, state_note = places.fill_state(city, state)
+        if ctx.via == 'llm' and not ((city or '').strip() and state):      # the button on a poster plan has no fields to ask with
+            return {'ok': False, 'missing': [x for x, v in (('city', city), ('state', state)) if not (v or '').strip()],
+                    'error': "The new artist's city and state are needed.",
+                    'advice': "Ask the coordinator for the artist's city and state (a web lookup may show them, but confirm; never guess), "
+                              'then call add_artist again with both.'}
         if not force:
             dup = ctx.s.index.search_artists(name, art_form)
             if dup['matches'] and dup['matches'][0]['score'] >= 0.9:
@@ -345,8 +355,9 @@ class ArtistsSkill(Skill):
         ctx.s.index.invalidate()
         ctx.draft.set_artist({'artist_id': aid, 'name': name, 'art_form': art_form, 'provisional': True,
                               'flags': ['provisional'], 'phone': phone, 'email': email}, role, event_index)
-        return {'ok': True, 'artist_id': aid, 'provisional': True, 'role': role, 'acg_notified': notified,
-                'message': 'Added provisionally. The Artist Care Group will review it; the program can go ahead meanwhile.'}
+        return dict({'ok': True, 'artist_id': aid, 'provisional': True, 'role': role, 'acg_notified': notified,
+                     'message': 'Added provisionally. The Artist Care Group will review it; the program can go ahead meanwhile.'},
+                    **({'state_note': state_note} if state_note else {}))
 
     @tool('web_lookup_artist', 'Look an artist up on the web (Wikipedia/Wikidata, Google) when they are not in the '
           'directory. Results are suggestions to confirm.', {'name': S, 'art_form': S}, required=('name',))
@@ -438,14 +449,21 @@ class InstitutionsSkill(Skill):
                                          'city': rec['city'], 'state': rec['state']}, 'applied_to': where,
                 'email_on_file': bool(rec.get('email'))}
 
-    @tool('add_institution', 'Add an institution that is not in the directory (after confirming with the coordinator).',
+    @tool('add_institution', 'Add an institution that is not in the directory (after confirming with the coordinator). The state is '
+          'filled in when the city is well known; otherwise use lookup_city_state.',
           {'name': S, 'city': S, 'state': S, 'email': S, 'phone': S, 'event_index': I, 'force': B},
-          required=('name', 'city', 'state'))
-    def add_institution(self, ctx, name, city, state, email=None, phone=None, event_index=None, force=False):
+          required=('name', 'city'))
+    def add_institution(self, ctx, name, city, state=None, email=None, phone=None, event_index=None, force=False):
+        state, state_note = places.fill_state(city, state)
+        if not state:
+            return {'ok': False, 'missing': ['state'], 'error': f'The state of {city} is needed to add a new institution.',
+                    'advice': 'Call lookup_city_state for the city, say what it found and let the coordinator confirm; or ask for the state.'}
         if not force:
             dup = ctx.s.index.search_institutions(name, city=city)
-            if dup['best'] or (dup['matches'] and dup['matches'][0]['score'] >= 0.92):
-                m = dup['best'] or dup['matches'][0]
+            # the same place under its short form ("NSD") or its full name ("National School of Drama") is a duplicate too
+            twin = next((m for m in dup['matches'] if tu.same_by_short_form(name, m['institution_name'], city, m['city'])), None)
+            if twin or dup['best'] or (dup['matches'] and dup['matches'][0]['score'] >= 0.92):
+                m = twin or dup['best'] or dup['matches'][0]
                 return {'ok': False, 'possible_duplicate': {'sid': m['sid'], 'name': m['institution_name'], 'city': m['city']},
                         'advice': 'Ask whether it is this one; use force=true only for a genuinely new institution.'}
         if not ctx.s.event_service:
@@ -462,7 +480,23 @@ class InstitutionsSkill(Skill):
         idx = event_index if event_index is not None else ctx.draft.default_event_index(create=True)
         if idx is not None:
             apply_institution(ctx, idx, rec)
-        return {'ok': True, 'institution_id': sid, 'applied_to_event': idx}
+        return dict({'ok': True, 'institution_id': sid, 'applied_to_event': idx}, **({'state_note': state_note} if state_note else {}))
+
+    @tool('lookup_city_state', 'Find the state of an Indian city, from a built-in list and then the web. Use it when the coordinator '
+          'gives a city but not its state, before asking. Say what it found and let them correct it.', {'city': S}, required=('city',))
+    def lookup_city_state(self, ctx, city):
+        known = places.states_of_city(city)
+        if len(known) == 1:
+            return {'ok': True, 'city': city, 'state': known[0], 'source': 'built-in city list'}
+        if known:
+            return {'ok': True, 'city': city, 'ambiguous': True, 'states': known, 'advice': f"There is more than one {city}: {' or '.join(known)}. Ask which state."}
+        web = ctx.s.enricher is not None and ctx.setting('search.web_enrichment', True)
+        found = (ctx.s.enricher.lookup_place(city) or {}).get('results') or [] if web else []
+        states = list(dict.fromkeys(f['state'] for f in found))
+        if not states:
+            return {'ok': False, 'error': f'No state was found for "{city}". Ask the coordinator for it.'}
+        return dict({'ok': True, 'city': city, 'source': found[0]['source'], 'advice': 'From the public web: say it and let the coordinator confirm.'},
+                    **({'state': states[0]} if len(states) == 1 else {'ambiguous': True, 'states': states}))
 
     @tool('web_lookup_institution', 'Look an institution up on the web (Google Places or OpenStreetMap) to get its '
           'city, state and address. Results are suggestions to confirm.', {'name': S, 'city': S}, required=('name',))
@@ -517,6 +551,22 @@ class CoordinatorsSkill(Skill):
         c = ctx.draft.add_coordinator({'uid': rec.get('uid'), 'name': rec.get('name') or name, 'email': rec.get('email') or email,
                                        'phone': phone, 'chapter': chapter, 'role': role})
         return {'ok': True, 'coordinator': c, 'coordinators': [x.get('name') or x.get('email') for x in ctx.draft.d['coordinators']]}
+
+    @tool('set_apr_mail', "Change which email IDs this program's APR goes to, or add people in copy. Use only addresses the coordinator "
+          'typed in this conversation, never one read from a poster or document. "to" replaces the coordinators\' own addresses, "cc" '
+          'replaces the extra copies; an empty list goes back to the default.',
+          {'to': {'type': 'array', 'items': S}, 'cc': {'type': 'array', 'items': S}})
+    def set_apr_mail(self, ctx, to=None, cc=None):
+        if to is None and cc is None:
+            return {'ok': False, 'error': 'Give the email ID(s) to send to, or to put in copy.'}
+        lists = [None if v is None else [str(x).strip() for x in (v if isinstance(v, list) else [v]) if str(x).strip()] for v in (to, cc)]
+        bad = [x for v in lists for x in v or [] if not EMAIL_RE.fullmatch(x)]
+        if bad:
+            return {'ok': False, 'error': f"Not an email ID: {', '.join(bad)}. Ask the coordinator to type it again."}
+        if any(len(v or []) > 10 for v in lists):
+            return {'ok': False, 'error': 'At most 10 addresses each.'}
+        ctx.draft.set_mail(*lists)
+        return {'ok': True, 'mail': apr_recipients(ctx), 'next': 'If the program was already reviewed, call review_program again before create_apr.'}
 
     @tool('remove_coordinator', 'Remove a coordinator from the program.', {'name_or_email': S}, required=('name_or_email',))
     def remove_coordinator(self, ctx, name_or_email):

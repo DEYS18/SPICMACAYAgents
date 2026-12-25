@@ -102,6 +102,10 @@ class DirectoryIndex:
                         self._inst_prefix[tu.canon(t)[:2]].add(idx)
                 if rec['acronym']:
                     self._inst_prefix[rec['acronym'][:2]].add(idx)
+                for a in rec['acronyms']:
+                    self._inst_prefix[a[:2]].add(idx)
+                for w in rec['shorts']:
+                    self._inst_prefix[tu.canon(w)[:2]].add(idx)
             self._inst_by_id = {str(i['data']['sid']): i for i in self._insts}
             self._coords = self._coordinator_recs()
             try:
@@ -139,7 +143,9 @@ class DirectoryIndex:
         base = [t for t in toks if t not in city and t not in tu.CAMPUS_WORDS]
         place = city + [t for t in tu.institution_tokens(_clean(row.get('address'))) if t not in city]
         return {'data': row, 'tokens': toks, 'city': city, 'place': place, 'state': tu.plain_tokens(_clean(row.get('state'))),
-                'base': base or toks, 'acronym': ''.join(t[0] for t in toks if not t.isdigit())}
+                'base': base or toks, 'acronym': ''.join(t[0] for t in toks if not t.isdigit()),
+                'acronyms': {a for a in tu.institution_acronyms(row.get('institution_name'), _clean(row.get('city'))) if len(a) >= 3},
+                'shorts': tu.written_short_forms(row.get('institution_name'))}
 
     def _coordinator_recs(self):
         out = []
@@ -149,7 +155,7 @@ class DirectoryIndex:
                 continue
             local = email.split('@')[0]
             uname = _clean(u.get('name'))
-            out.append({'source': 'user', 'uid': u.get('uid'), 'name': uname.title() if uname.islower() else uname, 'email': email,
+            out.append({'source': 'user', 'uid': u.get('uid'), 'name': _display_name(uname, local), 'email': email,
                         'institution_name': None, 'tokens': tu.person_tokens(u.get('name') or '')[0],
                         'email_tokens': [t for t in tu.normalize(local.replace('.', ' ').replace('_', ' ')).split() if not t.isdigit()]})
         for rec in self._insts:
@@ -175,13 +181,14 @@ class DirectoryIndex:
     def search_artists(self, query: str, art_form: str = None, limit: int = 8) -> dict:
         self._ensure()
         qt, qf = tu.person_tokens(query or '')
+        readings = tu.person_search_variants(query or '')
         out = {'query': query, 'matches': [], 'ambiguous': False, 'best': None, 'said_late': qf['deceased']}
         if not qt:
             return out
         af = tu.plain_tokens(art_form) if art_form else []
         scored = []
         for i, rec in enumerate(self._artists):       # ~1.2k records: a full scan is cheap
-            s = tu.name_similarity(qt, rec['tokens'])
+            s = max(tu.name_similarity(q, rec['tokens']) for q in readings)
             if s < 0.6:
                 continue
             if af and rec['aux']:
@@ -215,13 +222,17 @@ class DirectoryIndex:
                 'score': round(min(float(score), 1.0), 3), 'band': band(score)}
 
     def search_institutions(self, query: str, city: str = None, state: str = None, limit: int = 8) -> dict:
+        """Short forms are compared with full names both ways ("NSD" finds "National School of Drama", and the full name finds a
+        record stored as "NSD")."""
         self._ensure()
         qt = tu.institution_tokens(query or '')
         raw = tu.normalize(query or '').split()
         out = {'query': query, 'matches': [], 'ambiguous': False, 'best': None, 'campus_choices': None}
         if not qt:
             return out
-        keys = {tu.canon(t)[:2] for t in qt + raw if len(t) >= 2}
+        shorts = tu.short_form_candidates(query or '')
+        q_acronyms = {a for a in tu.institution_acronyms(query or '', city or '') if len(a) >= 3}
+        keys = {tu.canon(t)[:2] for t in qt + raw if len(t) >= 2} | {c[:2] for c in shorts} | {tu.canon(a)[:2] for a in q_acronyms}
         cands = set()
         for k in keys:
             cands |= self._inst_prefix.get(k, set())
@@ -236,7 +247,10 @@ class DirectoryIndex:
             s = tu.name_similarity(qt, rec['tokens'])
             if rec['city']:
                 s = max(s, tu.name_similarity(qt, rec['tokens'] + [c for c in rec['city'] if c not in rec['tokens']]) - 0.01)
-            acronym = bool(rec['acronym'] and len(rec['acronym']) >= 3 and rec['acronym'] in raw)
+            acronym = bool(rec['acronym'] and len(rec['acronym']) >= 3 and rec['acronym'] in raw) \
+                or any(c in rec['acronyms'] and _rest_fits(raw, c, rec) for c in shorts) \
+                or any(w in q_acronyms and tu.abbreviates_to(query, w, [t for t in rec['tokens'] + rec['place'] if t != w])
+                       for w in rec['shorts'])
             if acronym:
                 s = max(s, 0.9)
             if s < 0.6:
@@ -301,11 +315,11 @@ class DirectoryIndex:
         if '@' in q:
             hits = [c for c in self._coords if c['email'].lower() == q.lower()]
             return {'query': q, 'matches': [dict(_strip(c), score=1.0) for c in hits[:limit]]}
-        qt = tu.person_tokens(q)[0]
+        readings = tu.person_search_variants(q)
         best: Dict[str, dict] = {}
         for c in self._coords:
-            s = max(tu.name_similarity(qt, c['tokens']) if c['tokens'] else 0,
-                    tu.name_similarity(qt, c['email_tokens']) - 0.03 if c['email_tokens'] else 0)
+            s = max(max(tu.name_similarity(qt, c['tokens']) if c['tokens'] else 0,
+                        tu.name_similarity(qt, c['email_tokens']) - 0.03 if c['email_tokens'] else 0) for qt in readings)
             if s >= 0.75:
                 key = c['email'].lower()
                 if key not in best or s > best[key]['score']:
@@ -331,6 +345,22 @@ _GENERIC_PLACE = {'east', 'west', 'north', 'south', 'new', 'old', 'city', 'distr
 def _place_hit(hint_tokens, place_tokens):
     keys = [t for t in hint_tokens if t not in _GENERIC_PLACE and len(t) >= 3] or hint_tokens
     return any(max((tu.token_sim(k, p) for p in place_tokens), default=0) >= 0.9 for k in keys)
+
+
+def _rest_fits(raw, short, rec):
+    """A short form counts only when every other word typed with it fits too: "NSD Delhi" for a Delhi institution, never
+    "IIT Bombay" for the IIT in Delhi."""
+    rest = tu.institution_tokens(' '.join(t for t in raw if t != short and len(t) > 1))
+    return all(any(tu.token_sim(t, w) >= 0.9 for w in rec['tokens'] + rec['place']) for t in rest)
+
+
+def _display_name(uname, email_local):
+    """The portal keeps a username, not a full name. When the e-mail address spells it out (banashree, banashree.roy@...), the
+    full name is used, since this name signs letters to institutions."""
+    parts = [p for p in email_local.replace('_', '.').split('.') if p]
+    if len(parts) >= 2 and all(p.isalpha() and len(p) > 1 for p in parts) and uname.lower() == parts[0].lower():
+        return ' '.join(p.capitalize() for p in parts)
+    return uname.title() if uname.islower() else uname
 
 
 def _strip(c):

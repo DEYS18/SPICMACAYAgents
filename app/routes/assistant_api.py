@@ -93,8 +93,12 @@ def _action_reply(res):
     if res.get('ok') is False:
         return res.get('error') or res.get('message') or res.get('advice') or 'That did not work.'
     if res.get('apr_number'):
-        dry = 'dry run' in str(res.get('email'))
-        return f"APR **{res['apr_number']}** is filed. The PDF is below" + ('; the email was saved as a dry run.' if dry else ' and has been emailed.')
+        copy = f" (copy to {', '.join(res['copied_to'])})" if res.get('copied_to') else ''
+        status, who = str(res.get('email') or ''), ', '.join(res.get('emailed_to') or [])
+        mail = (f'It has been emailed to {who}{copy}.' if status == 'sent' else 'The email was saved as a dry run, not sent.' if 'dry run' in status
+                else f"**The email to {who or 'the coordinator'} did not go out** ({status.replace('failed: ', '')}). The APR itself is filed: please tell an administrator.")
+        pdf = ' The PDF is below.' if res.get('pdf_url') else ' **Its PDF could not be made**; please tell an administrator.'
+        return f"APR **{res['apr_number']}** is filed.{pdf} {mail}"
     if 'sent' in res:
         return (f"Sent {res['sent']} email{'s' if res['sent'] != 1 else ''}" + (' (dry run: saved, not sent)' if res.get('dry_run') else '')
                 + (f", {res['failed']} failed" if res.get('failed') else '') + '.')
@@ -175,7 +179,7 @@ def action():
             kind = p.get('kind')
             if kind == 'artist':
                 res = s.registry.execute('select_artist', {'artist_id': p.get('id'), 'role': p.get('role') or 'main',
-                                                           'event_index': p.get('event_index'),
+                                                           'event_index': p.get('event_index'), 'said': p.get('said'),
                                                            'acknowledge_flags': p.get('acknowledge_flags')}, ctx)
                 note = f"[Tapped artist: {p.get('label')} as {p.get('role') or 'main'} artist]"
             elif kind == 'institution':
@@ -235,7 +239,12 @@ def action():
                         reply += ' Could not file: ' + '; '.join(f"{r['title']} ({r['error']})" for r in res['failed']) + '.'
                     if res['still_open']:
                         reply += ' Still needing your input: ' + ', '.join(res['still_open']) + '.'
-                    reply += ('\n\nEach APR has been emailed to the coordinators. Which institutions should get a **Request for Payment**? '
+                    if filed:
+                        lost = [str(r['apr_number']) for r in filed if 'failed' in str(r.get('email'))]
+                        dry = any('dry run' in str(r.get('email')) for r in filed)
+                        reply += '\n\n' + (f"**The email for APR {', '.join(lost)} did not go out**; please tell an administrator." if lost else
+                                            'The emails were saved as a dry run, not sent.' if dry else 'Each APR has been emailed to the coordinators.')
+                    reply += (' Which institutions should get a **Request for Payment**? '
                               'Tick them below and enter the contribution amounts.') if filed else ''
                     st.history.append({'role': 'assistant', 'content': reply})
                     return _finish(st, _payload(st, ctx.ui.to_dict(), reply))
@@ -260,7 +269,7 @@ def action():
     except (IndexError, KeyError, ValueError, TypeError) as e:
         res = {'ok': False, 'error': str(e).strip("'")}
     if note:
-        brief = {k: v for k, v in (res or {}).items() if k in ('ok', 'error', 'selected', 'apr_number', 'sent', 'failed',
+        brief = {k: v for k, v in (res or {}).items() if k in ('ok', 'error', 'selected', 'apr_number', 'email', 'emailed_to', 'problems', 'sent', 'failed',
                                                                  'dry_run', 'saved', 'message', 'advice', 'blocked', 'notes')}
         st.history.append({'role': 'user', 'content': f"{note} Result: {json.dumps(brief, default=str, ensure_ascii=False)[:700]}"})
     if body.get('continue') and s.llm_factory and typ not in ('update_field', 'set_language', 'set_recipe'):
@@ -274,7 +283,7 @@ def action():
 def _batch_action(s, st, ctx, typ, p):
     """Taps on the batch plan card. Each one updates the plan and re-renders the card in place."""
     from app.agents.state import ConversationState
-    from app.skills.batch import BatchPlanner, batch_coordinators, plan_card, prepare_rfp
+    from app.skills.batch import BatchPlanner, batch_coordinators, plan_card, prepare_rfp, set_film
     plan = st.batch
     if not plan:
         return jsonify({'error': 'There is no batch plan yet. Attach several posters first.'}), 400
@@ -289,6 +298,9 @@ def _batch_action(s, st, ctx, typ, p):
             prog['include'] = bool(p.get('include'))
     elif typ == 'batch_type' and prog and p.get('program_type') in ('single', 'virasat', 'circuit'):
         prog['type'] = p['program_type']
+    elif typ == 'batch_film':
+        film = str(p.get('film') or '').strip()[:150]
+        reply = set_film(s, prog, film) if prog and film else 'Type the title of the film.'
     elif typ == 'batch_pick':
         ok = planner.pick_artist(plan, p.get('said'), p.get('role') or 'main', p.get('id')) if p.get('kind') == 'artist' \
             else planner.pick_institution(plan, p.get('said'), p.get('id'))

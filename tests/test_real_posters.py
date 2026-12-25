@@ -71,7 +71,7 @@ class RealPosterTests(unittest.TestCase):
         self.assertIn('10 of 10 posters', j['reply'])
         self.assertEqual(len(card['programs']), 6)
         self.assertEqual(len(card['merged']), 2)                      # poster 2 into the Virasat concert; the two TISS posters
-        self.assertEqual(len(card['skipped']), 1)                     # the film screening needs no APR
+        self.assertEqual(card['skipped'], [])                         # the film screening is filed too, with its film and no artist
         self.assertTrue(card['needs_coordinator'])
         nps = self.prog(card, 'Virasat 2026: Nalanda')
         self.assertEqual((nps['type'], len(nps['events']), nps['status']), ('virasat', 11, 'needs_attention'))
@@ -83,7 +83,8 @@ class RealPosterTests(unittest.TestCase):
                          (['Heritage International School', 'Tata Institute of Fundamental Research'], 'ready'))
         self.assertTrue(any('Virasat' in w for w in circuit['warnings']))
         vnit = self.prog(card, 'Virasat 2026: Visvesvaraya')
-        self.assertEqual((len(vnit['events']), vnit['status']), (2, 'ready'))
+        self.assertEqual((len(vnit['events']), vnit['status']), (3, 'ready'))
+        self.assertEqual(vnit['events'][-1]['module'], 'Cinema Classic: Shatranj Ke Khilari')
         bits = next(p for p in card['programs'] if any('BITS' in e['place'] for e in p['events']))
         self.assertEqual(bits['status'], 'needs_attention')
         self.assertTrue(next(u for u in bits['unresolved'] if u['kind'] == 'institution')['city_mismatch'])
@@ -103,13 +104,16 @@ class RealPosterTests(unittest.TestCase):
         self.assertIn('Filed **6 APRs**', j['reply'])
         results = self.card(j, 'batch_results')['results']
         self.assertEqual(sorted(r['apr_number'] for r in results), ['208', '209', '210', '211', '212', '213'])
-        # multi-day workshops are one row per day: Nalanda 7 workshops x 3 days + 3 concerts, VNIT 1 + 2 days
-        self.assertEqual((self.db.count('event_list'), self.db.count('apr_payment_request'), self.db.count('event_series')), (32, 32, 3))
+        # multi-day workshops are one row per day: Nalanda 7 workshops x 3 days + 3 concerts, VNIT 1 + 2 days + 1 film
+        self.assertEqual((self.db.count('event_list'), self.db.count('apr_payment_request'), self.db.count('event_series')), (33, 33, 3))
         vnit = [r['start_date'] for r in self.db.fetch_all("SELECT start_date FROM event_list WHERE institution = 'Visvesvaraya National Institute of Technology' ORDER BY start_date")]
-        self.assertEqual(vnit, ['2026-09-24', '2026-09-25', '2026-09-26'])
+        self.assertEqual(vnit, ['2026-09-24', '2026-09-25', '2026-09-26', '2026-09-26'])
+        film = self.db.fetch_all("SELECT title, artist, event_category FROM event_list WHERE artist = ''")
+        self.assertEqual([(f['artist'], f['event_category']) for f in film], [('', '1')])
+        self.assertIn('Shatranj Ke Khilari', film[0]['title'])
         self.assertTrue(all(r['start_date'] == r['end_date'] for r in self.db.fetch_all('SELECT start_date, end_date FROM event_list')))
         mods = {r['event_category'] for r in self.db.fetch_all('SELECT event_category FROM event_list')}
-        self.assertEqual(mods, {'13', '9'})                              # Full Concert and Workshops, as module ids
+        self.assertEqual(mods, {'13', '9', '1'})                         # Full Concert, Workshops and Cinema Classic, as module ids
         audit = self.s.gov.list_audit(300)
         apr_mails = [a for a in audit if a['action'] == 'email.dry_run' and a['target'] == 'apr_confirmation']
         self.assertEqual(len(apr_mails), 6)
@@ -137,7 +141,7 @@ class RealPosterTests(unittest.TestCase):
         for p in again['programs']:
             filed = [e for e in p['events'] if e['existing']]
             self.assertTrue(all(not e['include'] for e in filed))
-        self.assertEqual(self.db.count('event_list'), 32)
+        self.assertEqual(self.db.count('event_list'), 33)
 
     def test_one_combined_email(self):
         card = self.resolve_everything()

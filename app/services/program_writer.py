@@ -4,7 +4,8 @@ Writes a confirmed program into the portal database the way the portal itself re
 - event_series: the program record for a circuit or Virasat. event_type is the portal's program-type term
   (production: Circuit 288, Single Event 289, Viraasat Series 291), read from taxonomy_term_field_data.
 - event_list: one row per event. As the portal does: institution by NAME, artist and accompanying artists by id,
-  the module as its event_module id, and added_from pointing at the program.
+  the module as its event_module id, and added_from pointing at the program. This database has no film table: a Cinema
+  Classic screening keeps its film in the event title and may have no artist.
 - custom_apr: the APR itself. Its id is the APR number the portal shows. It holds the comma-separated event ids,
   the coordinators' user ids and the program type and group, and is submitted (final_submit = 1) to await the
   portal's approval (apr_status stays empty until someone accepts or rejects it there).
@@ -185,6 +186,24 @@ class ProgramWriter:
         keys = {str(institution_id or '').strip(), (L(institution_name) or '').strip().lower()} - {''}
         return [r['id'] for r in rows if not keys or str(r.get('institution') or '').strip().lower() in keys]
 
+    def find_existing_screening(self, date_iso, film, institution_id=None, institution_name=None):
+        """The same for a film screening without an artist: same film (in the event title), date and institution."""
+        film = (L(film) or '').strip().lower()
+        if not (date_iso and film):
+            return []
+        rows = self.db.fetch_all("SELECT id, institution, title FROM event_list WHERE start_date = %s AND status = 1 "
+                                 "AND (artist IS NULL OR artist = '')", (date_iso,)) or []
+        keys = {str(institution_id or '').strip(), (L(institution_name) or '').strip().lower()} - {''}
+        return [r['id'] for r in rows if film in str(r.get('title') or '').lower()
+                and (not keys or str(r.get('institution') or '').strip().lower() in keys)]
+
+    @staticmethod
+    def _event_title(program_title, row):
+        name = row['main'].get('name')
+        film = (row['e'].get('film') or '').strip() if 'cinema' in str(row['label']).lower() else ''
+        base = program_title or (f"{row['label'] or 'Programme'} by {name}" if name else row['label'] or 'Programme')
+        return f'{base}: {film}' if film and film.lower() not in base.lower() else base
+
     def create(self, draft: dict, uid=None, settings=None) -> dict:
         setting = settings or self.gov.get_setting
         scheme = setting('apr.number_scheme', 'portal')
@@ -231,7 +250,7 @@ class ProgramWriter:
                 if multi:
                     dates = sorted(r['e']['date'] for r in rows)
                     main = prog_main or rows[0]['main'] or {}
-                    stitle = draft.get('title') or (f"Circuit by {main.get('name') or ''}" if ptype == 'circuit'
+                    stitle = draft.get('title') or ((f"Circuit by {main['name']}" if main.get('name') else 'Circuit') if ptype == 'circuit'
                                                     else f"Viraasat Series at {institutions[0] if institutions else ''}")
                     series_id = self._insert(cur, manual, 'event_series', 'INSERT INTO event_series (event_type, title, start_date, end_date, event_time, end_time, state, city, summary, '
                                 'added_date, added_by, status, institution, event_id, event_status, budget, poww, amount_paid, partially_amt) '
@@ -244,7 +263,7 @@ class ProgramWriter:
                 event_ids = []
                 for r in rows:
                     e, main = r['e'], r['main']
-                    title = draft.get('title') or f"{r['label'] or 'Programme'} by {main.get('name') or ''}".strip()
+                    title = self._event_title(draft.get('title'), r)
                     event_ids.append(self._insert(cur, manual, 'event_list', 'INSERT INTO event_list (title, start_date, end_date, event_time, end_time, event_category, state, city, summary, '
                                 'institution, artist, accompanying_artist, venue, attendees, budget, added_by, added_date, event_status, status, '
                                 'poww, added_from, fy) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,0,%s,%s)',

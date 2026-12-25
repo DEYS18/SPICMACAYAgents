@@ -7,7 +7,8 @@ Batch mode: many posters at once, for coordinators who file APRs after a season 
    one event, keeping the details from both and noting any disagreement.
 3. Events are grouped into programs: a Virasat when the poster says so; a circuit when one artist
    visits several institutions within a week; several days at one institution as one program;
-   otherwise a single program. A screening or talk without a performing artist needs no APR.
+   otherwise a single program. A film screening is filed with its film and no artist; a talk without a
+   performing artist needs no APR.
 4. Each program is checked like a normal draft, and against the portal (already filed?).
 5. The coordinator ticks programs and files them together: one transaction each, every APR
    emailed to the coordinators (one email each, or a single email with all of them).
@@ -19,10 +20,10 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
-from app.agents.draft import PROGRAM_TYPES, ProgramDraft, normalize_module
+from app.agents.draft import PROGRAM_TYPES, ProgramDraft, module_with_film, normalize_module
 from app.core import dates as dt
 from app.core import text_utils as tu
-from app.skills.base import Skill, SkillContext, email_context, tool
+from app.skills.base import Skill, SkillContext, apr_recipients, email_context, tool
 
 logger = logging.getLogger(__name__)
 CIRCUIT_WINDOW_DAYS = 7
@@ -97,8 +98,24 @@ def _key_set(arts):
     return {str(a.get('artist_id')) if a.get('artist_id') else ' '.join(_person(a.get('name'))) for a in arts if a}
 
 
+def _screening(e):
+    return 'cinema' in str(e.get('module') or '').lower()
+
+
+def _lead(e):
+    """Who or what an event is about: its artist, else the film."""
+    return (e.get('artist') or {}).get('name') or module_with_film(e.get('module') or 'Program', e)
+
+
 def program_label(p):
-    return p.get('title') or (f"{p['events'][0]['artist']['name']} at {_place(p['events'][0])}" if p['events'] and p['events'][0].get('artist') else 'Program')
+    e = p['events'][0] if p['events'] else {}
+    return p.get('title') or (f'{_lead(e)} at {_place(e)}' if e.get('artist') or _screening(e) else 'Program')
+
+
+def _same_screening(a, b):
+    """Two posters of one screening: the same film, and not two shows of it on one day."""
+    return not a.get('artist') and bool(b.get('film')) and tu.normalize(a.get('film') or '') == tu.normalize(b['film']) \
+        and (not a.get('start_time') or not b.get('start_time') or a['start_time'] == b['start_time'])
 
 
 class BatchPlanner:
@@ -121,10 +138,11 @@ class BatchPlanner:
             pd, pe = dt.parse_date(e.get('date')), dt.parse_date(e.get('end_date')) if e.get('end_date') else None
             st = dt.parse_time(e.get('start_time')) if e.get('start_time') else None
             en = dt.parse_time(e.get('end_time')) if e.get('end_time') else None
+            film = str(e.get('film') or '').strip() or None
             out.append({'eid': _id(), 'sources': [poster['pid']], 'date': pd.iso if pd else None,
                         'end_date': pe.iso if pe and pd and pe.iso > pd.iso else None,
                         'start_time': st['start'] if st else None, 'end_time': en['start'] if en else (st or {}).get('end'),
-                        'module': normalize_module(e.get('module') or data.get('module')),
+                        'module': normalize_module(e.get('module') or data.get('module') or ('Cinema Classic' if film else None)), 'film': film,
                         'institution_text': (e.get('institution') or host.get('name') or '').strip(),
                         'city': e.get('city') or host.get('city'), 'state': e.get('state') or host.get('state'), 'venue': e.get('venue'),
                         'artist_name': (artist or '').strip() or None,
@@ -165,12 +183,17 @@ class BatchPlanner:
 
     def _check_portal(self, ev):
         ev['existing'] = []
-        if not (self.s.writer and ev.get('artist') and ev['artist'].get('artist_id') and ev.get('date')):
+        artist_id = (ev.get('artist') or {}).get('artist_id')
+        if not (self.s.writer and ev.get('date') and (artist_id or (_screening(ev) and ev.get('film') and not ev.get('artist')))):
             return
         inst = ev.get('institution') or {}
         try:
-            ev['existing'] = self.s.writer.find_existing(ev['date'], ev['artist']['artist_id'], inst.get('sid'),
-                                                         inst.get('institution_name') or ev.get('institution_text'))
+            if not artist_id:
+                ev['existing'] = self.s.writer.find_existing_screening(ev['date'], ev['film'], inst.get('sid'),
+                                                                       inst.get('institution_name') or ev.get('institution_text'))
+            else:
+                ev['existing'] = self.s.writer.find_existing(ev['date'], artist_id, inst.get('sid'),
+                                                             inst.get('institution_name') or ev.get('institution_text'))
         except Exception as e:
             logger.warning('Portal check failed: %s', e)
         if ev['existing']:
@@ -180,8 +203,8 @@ class BatchPlanner:
     def merge_duplicates(self, events):
         kept, merged = [], []
         for ev in sorted(events, key=_sort_key):
-            twin = next((k for k in kept if ev.get('artist') and k['date'] and k['date'] == ev['date']
-                         and _same_person(k.get('artist'), ev['artist']) and _same_place(k, ev)
+            twin = next((k for k in kept if k['date'] and k['date'] == ev['date'] and _same_place(k, ev)
+                         and (_same_person(k.get('artist'), ev['artist']) if ev.get('artist') else _same_screening(k, ev))
                          and (not k['module'] or not ev['module'] or k['module'] == ev['module'])), None)
             if not twin:
                 kept.append(ev)
@@ -199,7 +222,7 @@ class BatchPlanner:
             if not twin.get('institution') and ev.get('institution'):
                 twin['institution'], twin['institution_options'] = ev['institution'], []
             twin['virasat'] = twin['virasat'] or ev['virasat']
-            merged.append({'eid': twin['eid'], 'what': f"{twin['artist']['name']}, {_when(twin)}, {_place(twin)}",
+            merged.append({'eid': twin['eid'], 'what': f"{_lead(twin)}, {_when(twin)}, {_place(twin)}",
                            'sources': twin['sources'], 'note': note})
         return kept, merged
 
@@ -208,9 +231,9 @@ class BatchPlanner:
         evs = sorted(evs, key=_sort_key)
         first = evs[0]
         if ptype == 'virasat':
-            title = f"{first['title']}: {_place(first)}" if first.get('title') else f"{first['artist']['name']} at {_place(first)}"
+            title = f"{first['title']}: {_place(first)}" if first.get('title') else f'{_lead(first)} at {_place(first)}'
         elif ptype == 'circuit':
-            title = f"Circuit: {first['artist']['name']}"
+            title = f'Circuit: {_lead(first)}'
         else:
             title = first.get('title')
         return {'pid': _id(), 'type': ptype, 'title': title, 'chapter': first.get('chapter'), 'events': evs, 'include': True,
@@ -220,13 +243,13 @@ class BatchPlanner:
     def group(self, events):
         programs, skipped, with_artist = [], [], []
         for ev in events:
-            if ev.get('artist'):
+            if ev.get('artist') or _screening(ev):
                 with_artist.append(ev)
             else:
                 skipped.append({'eid': ev['eid'], 'sources': ev['sources'], 'reason': 'No performing artist on the poster, so no APR is needed',
                                 'what': f"{ev.get('module') or 'Event'}, {_when(ev)}, {_place(ev)}"})
         used = set()
-        vir = [e for e in with_artist if e['virasat']]
+        vir = [e for e in with_artist if e['virasat'] or not e.get('artist')]      # screenings without an artist group by institution
         for key in dict.fromkeys(_inst_key(e) for e in vir):
             cluster = []
             for ev in sorted((e for e in vir if _inst_key(e) == key), key=_sort_key):
@@ -254,8 +277,8 @@ class BatchPlanner:
         for p in programs:                              # an artist in a circuit and also at a Virasat
             if p['type'] == 'virasat':
                 continue
-            main = p['events'][0]['artist']
-            for v in programs:
+            main = p['events'][0].get('artist')
+            for v in programs if main else []:
                 if v['type'] == 'virasat':
                     for e in v['events']:
                         if _same_person(main, e['artist']):
@@ -275,13 +298,15 @@ class BatchPlanner:
         d.d['batch_ref'] = prog['pid']
         evs = [e for e in prog['events'] if e.get('include', True)]
         if prog['type'] != 'virasat' and evs:
-            d.set_artist(evs[0]['artist'], 'main')
+            lead = next((e['artist'] for e in evs if e.get('artist')), None)
+            if lead:
+                d.set_artist(lead, 'main')
             for e in evs:
                 for a in e['accompanying']:
                     d.set_artist(a, 'accompanying')
         for e in evs:
             idx, _ = d.add_event({'date': e.get('date'), 'end_date': e.get('end_date'), 'start_time': e.get('start_time'),
-                                  'end_time': e.get('end_time'), 'module': e.get('module'), 'venue': e.get('venue')})
+                                  'end_time': e.get('end_time'), 'module': e.get('module'), 'venue': e.get('venue'), 'film': e.get('film')})
             inst = e.get('institution')
             fields = ({'institution_id': inst['sid'], 'institution_name': inst['institution_name'], 'city': inst.get('city'),
                        'state': inst.get('state'), 'contact_name': inst.get('name_of_the_coordinator'), 'contact_phone': inst.get('phone'),
@@ -290,7 +315,7 @@ class BatchPlanner:
             if e.get('contacts') and not fields.get('contact_name'):
                 fields.update(contact_name=e['contacts'][0].get('name'), contact_phone=e['contacts'][0].get('phone'))
             d.update_event(idx, fields)
-            own = [e['artist']] + e['accompanying']
+            own = ([e['artist']] if e.get('artist') else []) + e['accompanying']
             if prog['type'] == 'virasat' or _key_set(own) != _key_set(d.program_artists()):
                 d.d['events'][idx]['artists'] = [ProgramDraft.make_artist(a, a['role']) for a in own]
         for c in coordinators:
@@ -319,6 +344,10 @@ class BatchPlanner:
                 if e.get('place_note') and e['place_note'] not in p['warnings']:
                     p['warnings'].append(e['place_note'])
             d = self.to_draft(p, coordinators)
+            for a in d.unmatched_artists():
+                if a.get('role') != 'main':
+                    p['warnings'].append(f"{a['name']} (accompanying) is not in the directory: the APR document names them, but the portal "
+                                         'record will not until they are matched or added.')
             from app.skills.base import portal_issues
             p['issues'] = [i['message'] for i in d.issues() if i['severity'] == 'required' and i['field'] != 'coordinators'] + portal_issues(self.s, d)
             p['status'] = 'needs_attention' if p['issues'] else 'ready'
@@ -383,6 +412,27 @@ def batch_coordinators(ctx):
     return coords
 
 
+def batch_mail(ctx):
+    """Who the batch's APR emails go to: what was typed in this conversation, else the coordinators."""
+    typed = {k: ctx.draft.d[k] for k in ('mail_to', 'mail_cc') if ctx.draft.d.get(k)}
+    return apr_recipients(ctx, ProgramDraft(dict(typed, coordinators=batch_coordinators(ctx))))
+
+
+def set_film(services, program, film, said=None):
+    """Give the screening(s) of a program their film. Returns an error text, or None."""
+    shows = [e for e in program['events'] if _screening(e)]
+    hits = [e for e in shows if tu.normalize(e.get('film') or '') == tu.normalize(said)] if said else \
+        ([e for e in shows if not e.get('film')] or shows)
+    if not hits:
+        return 'No such screening in this program.'
+    if len({e.get('film') for e in hits}) > 1:
+        return 'This program screens several films: say which one with film_said.'
+    for e in hits:
+        e['film'] = film.strip()
+        BatchPlanner(services)._check_portal(e)
+    return None
+
+
 def read_posters(ctx, posters):
     """Read every poster with the vision model, a few at a time."""
     from app.skills.output_skills import POSTER_PROMPT, vision_json
@@ -436,9 +486,10 @@ def plan_card(ctx, plan):
         progs.append({'pid': p['pid'], 'type': p['type'], 'type_label': PROGRAM_TYPES.get(p['type'], p['type']), 'title': program_label(p),
                       'status': p['status'], 'status_text': STATUS_TEXT.get(p['status'], p['status']), 'include': p.get('include', True),
                       'issues': issues, 'warnings': p.get('warnings', []), 'unresolved': unresolved, 'apr': p.get('apr'),
+                      'needs_film': any(_screening(e) and not e.get('film') and e.get('include', True) for e in p['events']),
                       'thumbs': [posters[s]['thumb'] for s in p['sources'] if posters.get(s, {}).get('thumb')],
                       'events': [{'eid': e['eid'], 'when': _when(e), 'days': _days(e), 'time': dt.time_range_display(e.get('start_time'), e.get('end_time')),
-                                  'place': _place(e), 'module': e.get('module') or '', 'include': e.get('include', True),
+                                  'place': _place(e), 'module': module_with_film(e.get('module') or '', e), 'include': e.get('include', True),
                                   'existing': e.get('existing') or [],
                                   'artist': ', '.join(x for x in [(e.get('artist') or {}).get('name')] +
                                                       [a['name'] for a in e.get('accompanying') or []] if x)} for e in p['events']]})
@@ -448,7 +499,7 @@ def plan_card(ctx, plan):
     return {'type': 'batch_plan', 'plan_id': plan['id'], 'confirmation_id': cid, 'programs': progs, 'skipped': plan['skipped'],
             'merged': plan['merged'], 'needs_coordinator': plan.get('needs_coordinator'), 'email_mode': plan.get('email_mode', 'each'),
             'posters': [{'pid': p['pid'], 'filename': p.get('filename'), 'thumb': p.get('thumb'), 'error': p.get('error')} for p in plan['posters']],
-            'counts': counts, 'ready': len(ready), 'button': f"File {len(ready)} APR{'s' if len(ready) != 1 else ''}"}
+            'mail': batch_mail(ctx), 'counts': counts, 'ready': len(ready), 'button': f"File {len(ready)} APR{'s' if len(ready) != 1 else ''}"}
 
 
 def plan_reply(plan):
@@ -487,6 +538,7 @@ def file_programs(ctx, plan, email_mode='each'):
         if not p.get('include', True) or p['status'] != 'ready':
             continue
         d = planner.to_draft(p, coords)
+        d.d.update({k: ctx.draft.d[k] for k in ('mail_to', 'mail_cc') if ctx.draft.d.get(k)})      # typed for this conversation
         posters = {x['pid']: x for x in plan['posters']}
         media = [('docs', posters[s]['file'], 'poster') for s in p['sources'] if posters.get(s, {}).get('file')]
         try:
@@ -506,9 +558,10 @@ def file_programs(ctx, plan, email_mode='each'):
         pending = ', '.join(program_label(p) for p in plan['programs'] if p['status'] == 'needs_attention')
         msg = ctx.s.renderer.render_email('email.apr_batch_summary', email_context(ctx, {'aprs': aprs, 'pending': pending,
                                                                                       'coordinator': (coords or [{}])[0]}))
-        sent = ctx.s.mailer.send(to=[c['email'] for c in coords if c.get('email')], cc=ctx.setting('apr.finance_cc', []),
+        mail = batch_mail(ctx)
+        sent = ctx.s.mailer.send(to=mail['to'], cc=mail['cc'],
                                  subject=msg['subject'], html=msg['html'], text=msg['text'],
-                                 attachments=[(f"APR_{out['apr']['number']}.pdf", out['pdf'], 'application/pdf') for _, out, _ in done],
+                                 attachments=[(f"APR_{out['apr']['number']}.pdf", out['pdf'], 'application/pdf') for _, out, _ in done if out['pdf']],
                                  actor=ctx.actor_label, category='apr_batch_summary')
         for r in results:
             if r.get('ok'):
@@ -587,10 +640,11 @@ class BatchSkill(Skill):
                 'programs': [{'program_id': p['pid'], 'title': p['title'], 'type': p['type'], 'status': p['status'],
                               'needs': p['issues'], 'apr': (p['apr'] or {}).get('number')} for p in card['programs']]}
 
-    @tool('batch_update', 'Change a program in the batch plan: include or leave it out, or change its type.',
-          {'program_id': S, 'include': B, 'program_type': {'type': 'string', 'enum': ['single', 'virasat', 'circuit']}, 'title': S},
-          required=('program_id',))
-    def batch_update(self, ctx, program_id, include=None, program_type=None, title=None):
+    @tool('batch_update', 'Change a program in the batch plan: include or leave it out, change its type or title, or give the film of a '
+          'screening (film; film_said = the title it replaces, when the program screens several).',
+          {'program_id': S, 'include': B, 'program_type': {'type': 'string', 'enum': ['single', 'virasat', 'circuit']}, 'title': S,
+           'film': S, 'film_said': S}, required=('program_id',))
+    def batch_update(self, ctx, program_id, include=None, program_type=None, title=None, film=None, film_said=None):
         plan = ctx.state.batch
         p = next((x for x in (plan or {}).get('programs', []) if x['pid'] == program_id), None)
         if not p:
@@ -601,6 +655,10 @@ class BatchSkill(Skill):
             p['type'] = program_type
         if title:
             p['title'] = title
+        if film:
+            err = set_film(ctx.s, p, film, film_said)
+            if err:
+                return {'ok': False, 'error': err}
         BatchPlanner(ctx.s).refresh(plan, batch_coordinators(ctx))
         ctx.ui.cards.append(plan_card(ctx, plan))
         return {'ok': True, 'status': p['status'], 'needs': p['issues']}

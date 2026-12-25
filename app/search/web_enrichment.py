@@ -146,6 +146,29 @@ class WebEnricher:
         key = f"inst:{tu.normalize(name)}|{tu.normalize(city or '')}"
         return self._cached(key, lambda: {'enabled': True, 'results': self._institution_sources(name, city)})
 
+    def lookup_place(self, name: str) -> dict:
+        """The city and state a place name stands for: Google Places when a key is set, else OpenStreetMap."""
+        if not self.enabled:
+            return {'enabled': False, 'results': []}
+        return self._cached(f'place:{tu.normalize(name)}', lambda: {'enabled': True, 'results': self._place_sources(name)})
+
+    def _place_sources(self, name):
+        for producer in ((self._places if self.key and self.settings('search.google_places', True) else None), self._nominatim):
+            if not producer:
+                continue
+            try:
+                out, seen = [], set()
+                for r in producer(f'{name} India'):
+                    k = (tu.normalize(r.get('city') or ''), tu.normalize(r.get('state') or ''))
+                    if r.get('state') and k not in seen:
+                        seen.add(k)
+                        out.append({x: r.get(x) for x in ('source', 'city', 'state', 'address', 'needs_confirmation')})
+                if out:
+                    return out[:4]
+            except Exception as e:
+                logger.info('Place lookup via %s failed: %s', getattr(producer, '__name__', producer), e)
+        return []
+
     def _institution_sources(self, name, city):
         q = f"{name} {city or ''} India".strip()
         for producer in ((self._places if self.key and self.settings('search.google_places', True) else None),

@@ -15,6 +15,7 @@ from email.message import EmailMessage
 from email.utils import make_msgid
 
 logger = logging.getLogger(__name__)
+CONNECT_RETRY_DELAYS = (1, 3)      # seconds; only reaching the server is retried, never the sending, so nobody gets a mail twice
 
 
 class Mailer:
@@ -26,6 +27,28 @@ class Mailer:
     @property
     def configured(self) -> bool:
         return bool(self.smtp.get('user') and self.smtp.get('password') and self.smtp.get('host'))
+
+    def _connect(self):
+        host, port = self.smtp.get('host'), int(self.smtp.get('port') or 587)
+        for delay in CONNECT_RETRY_DELAYS + (None,):
+            server = None
+            try:
+                server = smtplib.SMTP_SSL(host, port, timeout=25) if port == 465 else smtplib.SMTP(host, port, timeout=25)
+                if port != 465:
+                    server.starttls()
+                server.login(self.smtp['user'], self.smtp['password'])
+                return server
+            except (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected, ConnectionError) as e:
+                if server is not None:
+                    server.close()
+                if delay is None:
+                    raise
+                logger.warning('Mail server not reached (%s); trying again in %ss', e, delay)
+                time.sleep(delay)
+            except Exception:
+                if server is not None:
+                    server.close()
+                raise
 
     def send(self, *, to, subject, html, text=None, cc=None, attachments=None, actor='system', category='email') -> dict:
         to = [a for a in dict.fromkeys(x.strip() for x in (to or []) if x and '@' in x)]
@@ -57,12 +80,7 @@ class Mailer:
             self.gov.audit(actor, 'email.dry_run', category, dict(details, file=os.path.basename(path)))
             return {'ok': True, 'dry_run': True, 'reason': 'dry-run setting' if self.configured else 'SMTP not configured'}
         try:
-            host, port = self.smtp.get('host'), int(self.smtp.get('port') or 587)
-            server = smtplib.SMTP_SSL(host, port, timeout=25) if port == 465 else smtplib.SMTP(host, port, timeout=25)
-            with server:
-                if port != 465:
-                    server.starttls()
-                server.login(self.smtp['user'], self.smtp['password'])
+            with self._connect() as server:
                 server.send_message(msg, to_addrs=to + cc)
             self.gov.audit(actor, 'email.sent', category, details)
             return {'ok': True, 'dry_run': False}

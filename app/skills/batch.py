@@ -131,17 +131,16 @@ class BatchPlanner:
         acc = [a for a in data.get('accompanying') or [] if a.get('name')]
         host = data.get('host_institution') or {}
         out = []
-        for e in data.get('events') or []:
+        events = data.get('events') or []
+        for e, when in zip(events, dt.poster_sessions(events)):
             artist = e['artist'] if 'artist' in e else main.get('name')
             is_main = bool(artist) and _person(artist) == _person(main.get('name'))
             own_acc = [a for a in e.get('accompanying') or [] if a.get('name')] or (acc if is_main else [])
-            pd, pe = dt.parse_date(e.get('date')), dt.parse_date(e.get('end_date')) if e.get('end_date') else None
-            st = dt.parse_time(e.get('start_time')) if e.get('start_time') else None
-            en = dt.parse_time(e.get('end_time')) if e.get('end_time') else None
+            pe = dt.parse_date(e.get('end_date')) if e.get('end_date') else None
             film = str(e.get('film') or '').strip() or None
-            out.append({'eid': _id(), 'sources': [poster['pid']], 'date': pd.iso if pd else None,
-                        'end_date': pe.iso if pe and pd and pe.iso > pd.iso else None,
-                        'start_time': st['start'] if st else None, 'end_time': en['start'] if en else (st or {}).get('end'),
+            out.append({'eid': _id(), 'sources': [poster['pid']], 'date': when['date'],
+                        'end_date': pe.iso if pe and when['date'] and pe.iso > when['date'] else None,
+                        'start_time': when['start'], 'end_time': when['end'], 'time_notes': when['notes'],
                         'module': normalize_module(e.get('module') or data.get('module') or ('Cinema Classic' if film else None)), 'film': film,
                         'institution_text': (e.get('institution') or host.get('name') or '').strip(),
                         'city': e.get('city') or host.get('city'), 'state': e.get('state') or host.get('state'), 'venue': e.get('venue'),
@@ -305,8 +304,8 @@ class BatchPlanner:
                 for a in e['accompanying']:
                     d.set_artist(a, 'accompanying')
         for e in evs:
-            idx, _ = d.add_event({'date': e.get('date'), 'end_date': e.get('end_date'), 'start_time': e.get('start_time'),
-                                  'end_time': e.get('end_time'), 'module': e.get('module'), 'venue': e.get('venue'), 'film': e.get('film')})
+            idx, _ = d.add_event({'date': e.get('date'), 'end_date': e.get('end_date'), 'start_time': dt.format_time(e.get('start_time')),
+                                  'end_time': dt.format_time(e.get('end_time')), 'module': e.get('module'), 'venue': e.get('venue'), 'film': e.get('film')})
             inst = e.get('institution')
             fields = ({'institution_id': inst['sid'], 'institution_name': inst['institution_name'], 'city': inst.get('city'),
                        'state': inst.get('state'), 'contact_name': inst.get('name_of_the_coordinator'), 'contact_phone': inst.get('phone'),
@@ -341,8 +340,7 @@ class BatchPlanner:
                 p['status'], p['issues'] = 'excluded', []
                 continue
             for e in inc:
-                if e.get('place_note') and e['place_note'] not in p['warnings']:
-                    p['warnings'].append(e['place_note'])
+                p['warnings'] += [w for w in [e.get('place_note')] + (e.get('time_notes') or []) if w and w not in p['warnings']]
             d = self.to_draft(p, coordinators)
             for a in d.unmatched_artists():
                 if a.get('role') != 'main':

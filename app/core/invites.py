@@ -65,7 +65,9 @@ def build_ics(events: list, uid_prefix: str, today: date = None) -> tuple:
             start = datetime(d.year, d.month, d.day, *st) - IST
             et = _as_time(e.get('end_time'))
             end = (datetime(d.year, d.month, d.day, *et) - IST) if et else start + timedelta(hours=2)
-            if end <= start:
+            if end < start:                              # a concert that runs past midnight ends the next day
+                end += timedelta(days=1)
+            if end == start or end - start > timedelta(hours=12):      # not a believable end: "10 pm to 9 pm"
                 end = start + timedelta(hours=2)
             lines += [f"DTSTART:{start.strftime('%Y%m%dT%H%M%SZ')}", f"DTEND:{end.strftime('%Y%m%dT%H%M%SZ')}"]
         else:

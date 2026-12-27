@@ -149,7 +149,7 @@ class ProgramDraft:
 
     # ── program level ────────────────────────────────────────────────────────
     def set_program(self, fields: dict) -> dict:
-        notes = []
+        notes, times = [], self._times(fields, self.d)
         for k, v in (fields or {}).items():
             if k not in PROGRAM_FIELDS or v is None:
                 continue
@@ -160,7 +160,7 @@ class ProgramDraft:
                     notes.append(f'Unknown program type {v!r}: use single, virasat or circuit.')
                     continue
             elif k in ('start_time', 'end_time'):
-                t = dt.parse_time(v)
+                t = times[k]
                 if not t:
                     notes.append(f'Could not read the time {v!r}.')
                     continue
@@ -220,8 +220,15 @@ class ProgramDraft:
         return True
 
     # ── events ───────────────────────────────────────────────────────────────
+    @staticmethod
+    def _times(fields, current):
+        """The start and end in `fields`, read together and against the times on record."""
+        f = fields or {}
+        st, en = dt.parse_times(f.get('start_time') or f.get('time'), f.get('end_time'), current.get('start_time'), current.get('end_time'))
+        return {'start_time': st, 'end_time': en}
+
     def _apply_event(self, ev, fields):
-        notes = []
+        notes, times = [], self._times(fields, ev)
         for k, v in (fields or {}).items():
             if v is None or v == '':
                 continue
@@ -243,7 +250,7 @@ class ProgramDraft:
                     ev['end_date'] = p.iso
                 continue
             if k in ('start_time', 'end_time'):
-                t = dt.parse_time(v)
+                t = times[k]
                 if not t:
                     notes.append(f'Could not read the time {v!r}.')
                     continue

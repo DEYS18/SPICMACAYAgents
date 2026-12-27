@@ -796,7 +796,7 @@ POSTER_PROMPT = """You are reading a SPIC MACAY program poster to pre-fill progr
  "main_artist": {"name": "full name with honorific as printed", "art_form": "..."},
  "accompanying": [{"name": "...", "art_form": "Tabla, Harmonium, ..."}],
  "events": [{"date": "YYYY-MM-DD", "end_date": "YYYY-MM-DD only for a workshop or intensive running on consecutive days",
-             "start_time": "HH:MM", "end_time": "HH:MM", "institution": "...", "city": "...", "state": "...", "venue": "hall or room",
+             "start_time": "7:00 pm", "end_time": "8:30 pm", "institution": "...", "city": "...", "state": "...", "venue": "hall or room",
              "module": "Concert | Lecture Demonstration | Workshop | Baithak | Yoga | Cinema Classic | ...",
              "film": "title of the film being screened (Cinema Classic only, else null)",
              "artist": "who performs or teaches in this session (needed when sessions have different artists)", "art_form": "...",
@@ -804,7 +804,11 @@ POSTER_PROMPT = """You are reading a SPIC MACAY program poster to pre-fill progr
  "contacts": [{"name": "...", "phone": "..."}], "notes": "anything else useful"}
 Rules: one event per concert or session; a workshop running on several consecutive days is ONE event with date and end_date.
 A screening or talk without a performing artist has "artist": null. Never invent entries; use empty lists when the poster names none.
-Do not list the main artist among the accompanying artists. Dates on the poster are in 2026 unless printed otherwise."""
+Do not list the main artist among the accompanying artists. Dates on the poster are in 2026 unless printed otherwise.
+Always give a time with its am or pm: "7:00 pm", "12:00 am" (midnight), "2:00 am"; a printed 18:00 is "6:00 pm". A range that prints am or pm once,
+such as "12:00 to 1:55 am", means both. When none is printed, tell it from the rest of the poster ("evening", the order of the sessions in an
+overnight programme); if that does not settle it, give the time without am or pm.
+List the sessions in the order printed, each with the date it is printed under, even when it starts after midnight: do not move the date yourself."""
 
 CHEQUE_PROMPT = """Read this Indian cancelled cheque (or passbook front page). Return ONLY JSON:
 {"account_holder": "...", "bank_name": "...", "branch": "...", "account_number": "digits only", "ifsc": "11 characters", "micr": "9 digits"}
@@ -874,8 +878,13 @@ def apply_poster_extraction(ctx, data):
     if not own_acc:
         for acc in named(data.get('accompanying')):
             summary['artists'].append(_resolve_artist(ctx, acc['name'], acc.get('art_form'), 'accompanying'))
-    rows = add_events_impl(ctx, [{k: e.get(k) for k in ('date', 'institution', 'city', 'state', 'start_time', 'end_time', 'module', 'film') if e.get(k)}
-                                 for e in events], replace_existing=bool(events))
+    when = dt.poster_sessions(events)
+    items = [dict({k: e.get(k) for k in ('date', 'institution', 'city', 'state', 'start_time', 'end_time', 'module', 'film') if e.get(k)},
+                  **{k: v for k, v in (('date', w['date'] if w['moved'] else None), ('start_time', dt.format_time(w['start'])),
+                                       ('end_time', dt.format_time(w['end']))) if v}) for e, w in zip(events, when)]
+    rows = add_events_impl(ctx, items, replace_existing=bool(events))
+    for row, w in zip(rows, when):
+        row['notes'] = row['notes'] + w['notes']
     for n, (row, e) in enumerate(zip(rows, events) if per_session else []):
         artist = e.get('artist') or (mains[n] if ptype != 'virasat' and n < len(mains) else None)
         if artist:

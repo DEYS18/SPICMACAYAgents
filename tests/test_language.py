@@ -51,6 +51,38 @@ class DateTests(unittest.TestCase):
             self.assertEqual((r['start'], r['end']), want, text)
         self.assertTrue(dt.parse_time('10:00')['ambiguous'])
 
+    def test_early_morning_and_ranges(self):
+        for text, want in {'12:00 to 1:55 am': ('00:00', '01:55'), '2:00 am - 3:55 am': ('02:00', '03:55'), '11 to 1 am': ('23:00', '01:00'),
+                           '7 pm to 1': ('19:00', '01:00'), '10 pm - 12': ('22:00', '00:00'), '6 to 8': ('18:00', '20:00'),
+                           '9 to 11 am': ('09:00', '11:00'), '12 to 1 pm': ('12:00', '13:00'), '22:00-02:00': ('22:00', '02:00'),
+                           '09:00-17:00': ('09:00', '17:00'), 'subah 11 se 1': ('11:00', '13:00'), 'raat 10 se 2': ('22:00', '02:00'),
+                           'raat 2 baje': ('02:00', None), 'raat 9': ('21:00', None), '12 midnight': ('00:00', None), '12 noon': ('12:00', None),
+                           'dopahar 2': ('14:00', None), '4 pm': ('16:00', None)}.items():
+            r = dt.parse_time(text)
+            self.assertEqual((r['start'], r['end']), want, text)
+
+    def test_a_start_and_an_end_are_read_together(self):
+        for args, want in {('12:00', '1:55 am'): ('00:00', '01:55'), ('6:30 pm', '8:30'): ('18:30', '20:30'), ('19:00:00', '21:00:00'): ('19:00', '21:00'),
+                           ('2:00 am', '3:55 am'): ('02:00', '03:55'), ('7:00 pm', None): ('19:00', None), (None, '8:30', '18:30'): (None, '20:30'),
+                           ('02:00', '03:55', '02:00', '03:55'): ('02:00', '03:55'), ('4-6pm', None): ('16:00', None)}.items():
+            self.assertEqual(tuple(x and x['start'] for x in dt.parse_times(*args)), want, args)
+
+    def test_sessions_after_midnight_are_on_the_next_day(self):
+        def read(*rows):
+            return [(s['date'], s['start']) for s in dt.poster_sessions([dict(zip(('date', 'start_time', 'end_time', 'institution', 'end_date'), r)) for r in rows], T)]
+        night = [('2026-10-12', '7:00 pm', '9:00 pm'), ('2026-10-12', '12:00', '1:55 am'), ('2026-10-12', '2:00 am', '3:55 am'), ('2026-10-12', '4:00 am', '6:00 am'),
+                 ('2026-10-13', '7:00 pm', '9:00 pm')]
+        self.assertEqual(read(*night), [('2026-10-12', '19:00'), ('2026-10-13', '00:00'), ('2026-10-13', '02:00'), ('2026-10-13', '04:00'), ('2026-10-13', '19:00')])
+        self.assertEqual(read(('2026-12-31', '10 pm'), ('2026-12-31', '12:30 am'))[1], ('2027-01-01', '00:30'))
+        # Left alone: a date already moved, morning yoga listed after a concert, another institution, and a night session on its own.
+        self.assertEqual(read(('2026-10-12', '7 pm'), ('2026-10-13', '12:30 am'))[1][0], '2026-10-13')
+        self.assertEqual(read(('2026-10-12', '7 pm'), ('2026-10-12', '4:30 am'))[1][0], '2026-10-12')
+        self.assertEqual(read(('2026-10-12', '7 pm', None, 'IIT Delhi'), ('2026-10-12', '1 am', None, 'IIT Bombay'))[1][0], '2026-10-12')
+        alone = dt.poster_sessions([{'date': '2026-10-12', 'start_time': '1 am'}], T)[0]
+        self.assertEqual(alone['date'], '2026-10-12')
+        self.assertIn('night after', alone['notes'][0])
+        self.assertEqual(read((None, None), ('nonsense', 'nonsense')), [(None, None), (None, None)])
+
 
 class SearchTests(unittest.TestCase):
     @classmethod

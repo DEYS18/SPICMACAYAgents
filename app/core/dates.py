@@ -183,7 +183,8 @@ def parse_date(text, today: Optional[date] = None) -> Optional[ParsedDate]:
 # ── Times ────────────────────────────────────────────────────────────────────
 _T = r'(\d{1,2})(?:\s*[:.]\s*(\d{2}))?\s*(a\.?\s?m\.?|p\.?\s?m\.?|hrs|baje|बजे)?'
 _AM_WORDS = ('subah', 'सुबह', 'morning')
-_PM_WORDS = ('shaam', 'sham', 'शाम', 'evening', 'raat', 'रात', 'night', 'dopahar', 'दोपहर', 'afternoon')
+_PM_WORDS = ('shaam', 'sham', 'शाम', 'evening', 'dopahar', 'दोपहर', 'afternoon')
+_NIGHT_WORDS = ('raat', 'रात', 'night')          # "raat 9" is 9 pm, but "raat 2" and "12 midnight" are early morning
 
 
 def _mer(tok):
@@ -198,6 +199,8 @@ def _to24(h, mi, mer, period):
     if h > 23 or mi > 59:
         return None
     amb = False
+    if mer is None and period == 'night':
+        period = 'am' if h == 12 or h < 5 else 'pm'
     mer = mer or period
     if mer == 'pm' and h < 12:
         h += 12
@@ -208,6 +211,25 @@ def _to24(h, mi, mer, period):
         if h <= 6:
             h += 12
     return h, mi, amb
+
+
+def _minutes(hhmm) -> Optional[int]:
+    try:
+        h, mi = str(hhmm).split(':')[:2]
+        return int(h) * 60 + int(mi)
+    except ValueError:
+        return None
+
+
+def _nearest(h, mi, other, after):
+    """The clock time h:mi, printed without am or pm, as the first one after `other` (a start), or the last one before it (an end)."""
+    base = (int(h) % 12) * 60 + int(mi or 0)
+    best = min((base, base + 720), key=lambda x: ((x - other if after else other - x) - 1) % 1440)
+    return best // 60, best % 60
+
+
+def _open(h, mer, period):
+    return mer is None and period is None and 1 <= int(h) <= 12
 
 
 def format_time(hhmm, style: str = '12h') -> str:
@@ -222,29 +244,97 @@ def format_time(hhmm, style: str = '12h') -> str:
     return t.strftime('%I:%M %p').lstrip('0').lower()
 
 
+def _period(s):
+    return next((p for p, words in (('am', _AM_WORDS), ('pm', _PM_WORDS), ('night', _NIGHT_WORDS)) if any(w in s for w in words)), None)
+
+
+def _span(t1, t2, p1, p2):
+    """Two (hour, minute, am/pm) readings that belong together: the one that says am or pm settles the one that does not.
+    "11 to 1 am" starts at 11 pm, "7 pm to 1" ends at 1 am, "6 to 8" ends at 8 pm."""
+    b = _to24(*t2, p2)
+    if t2[2] and _open(t1[0], t1[2], p1) and b:
+        a = (*_nearest(t1[0], t1[1], b[0] * 60 + b[1], after=False), False) if int(t1[1] or 0) <= 59 else None
+    else:
+        a = _to24(*t1, p1)
+    if a and b and _open(t2[0], t2[2], p2):
+        b = (*_nearest(t2[0], t2[1], a[0] * 60 + a[1], after=True), b[2])
+    return a, b
+
+
+def _hhmm(t):
+    return f'{t[0]:02d}:{t[1]:02d}'
+
+
 def parse_time(text) -> Optional[dict]:
     if not text:
         return None
     s = _prep(text)
-    period = 'am' if any(w in s for w in _AM_WORDS) else 'pm' if any(w in s for w in _PM_WORDS) else None
+    period = _period(s)
     m = re.search(_T + r'\s*(?:-|\u2013|\u2014|to|till|until|se|से)\s*' + _T, s)
     if m:
-        m1, m2 = _mer(m[3]), _mer(m[6])
-        if m1 is None and m2:
-            h1, h2 = int(m[1]), int(m[4])
-            m1 = 'am' if (m2 == 'pm' and (h2 == 12 or h1 > h2)) else m2
-        a, b = _to24(m[1], m[2], m1, period), _to24(m[4], m[5], m2, period)
+        # A word such as "evening" or "raat" says when it starts; the end is then simply the next such time.
+        a, b = _span((m[1], m[2], _mer(m[3])), (m[4], m[5], _mer(m[6])), period, None)
         if a and b:
-            start, end = f'{a[0]:02d}:{a[1]:02d}', f'{b[0]:02d}:{b[1]:02d}'
-            return {'start': start, 'end': end, 'ambiguous': a[2] or b[2],
+            start, end = _hhmm(a), _hhmm(b)
+            return {'start': start, 'end': end, 'ambiguous': a[2] or (b[2] and period is None),
                     'display': f'{format_time(start)} \u2013 {format_time(end)}'}
     m = re.search(_T, s)
     if m:
         a = _to24(m[1], m[2], _mer(m[3]), period)
         if a:
-            start = f'{a[0]:02d}:{a[1]:02d}'
+            start = _hhmm(a)
             return {'start': start, 'end': None, 'ambiguous': a[2], 'display': format_time(start)}
     return None
+
+
+def parse_times(start, end, known_start=None, known_end=None) -> tuple:
+    """A start and an end given as two values, read together: (start, end), each as parse_time gives it or None.
+    `known_start` and `known_end` are the HH:MM times on record. One of them sent back unchanged stays exactly as it is
+    ("02:00" is 2 am), and an end given alone is read as the first such time after the start on record."""
+    start = format_time(known_start) if start and str(start) == known_start else start
+    end = format_time(known_end) if end and str(end) == known_end else end
+    a, b = parse_time(start), parse_time(end)
+    if not b or b['end'] or (a and a['end']):
+        return a, b
+    s1, s2 = _prep(start) if a else None, _prep(end)
+    m2, p2 = re.search(_T, s2), _period(s2)
+    t2 = (m2[1], m2[2], _mer(m2[3]))
+    if a:
+        m1 = re.search(_T, s1)
+        x, y = _span((m1[1], m1[2], _mer(m1[3])), t2, _period(s1), p2)
+        a = dict(a, start=_hhmm(x), ambiguous=x[2], display=format_time(_hhmm(x)))
+        b = dict(b, start=_hhmm(y), display=format_time(_hhmm(y)))
+    elif _open(t2[0], t2[2], p2) and _minutes(known_start) is not None:
+        t = _hhmm(_nearest(t2[0], t2[1], _minutes(known_start), after=True))
+        b = dict(b, start=t, display=format_time(t))
+    return a, b
+
+
+def poster_sessions(events, today: Optional[date] = None) -> list:
+    """The dates and times of a poster's sessions, in the order printed: [{date, start, end, moved, notes}], HH:MM and ISO.
+    An overnight programme is printed under the evening's date, so a session that starts after midnight and follows that
+    evening's sessions belongs to the next calendar day. `notes` says what was assumed, for the coordinator to check."""
+    out, prev = [], None
+    for e in events or []:
+        day, (st, en) = parse_date(e.get('date'), today), parse_times(e.get('start_time'), e.get('end_time'))
+        start, end = (st or {}).get('start'), en['start'] if en else (st or {}).get('end')
+        m, place, notes, moved = _minutes(start) if start else None, str(e.get('institution') or '').strip().lower(), [], False
+        for raw, t in ((e.get('start_time'), st), (e.get('end_time'), en)):
+            if t and t['ambiguous']:
+                notes.append(f'The time {str(raw).strip()} has no am or pm on the poster: read as {t["display"]}, check it.')
+        iso = day.iso if day else None
+        if day and m is not None and not (e.get('end_date') and str(e['end_date']) != str(e.get('date'))):
+            if prev and prev['day'] == iso and (not place or not prev['place'] or place == prev['place']):
+                moved = (m < 4 * 60 and prev['m'] >= 17 * 60) or (prev['moved'] and prev['m'] <= m < 6 * 60)
+            if moved:
+                iso = (date.fromisoformat(iso) + timedelta(days=1)).isoformat()
+                notes.append(f'The {format_time(start)} session is printed with the evening of {day.display}, so it is on '
+                             f'{display_date(iso)}: check the date.')
+            elif m < 4 * 60:
+                notes.append(f'This session starts at {format_time(start)} on {day.display}: check that the poster does not mean the night after.')
+        prev = {'day': day.iso if day else None, 'm': -1 if m is None else m, 'place': place, 'moved': moved}
+        out.append({'date': iso, 'start': start, 'end': end, 'moved': moved, 'notes': notes})
+    return out
 
 
 def time_range_display(start, end=None, style='12h') -> str:

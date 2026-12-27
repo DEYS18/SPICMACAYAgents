@@ -12,9 +12,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from helpers import build_test_services  # noqa: E402
 from test_skills import SkillTestCase  # noqa: E402
 
+from app.core.invites import build_ics  # noqa: E402
 from app.core.mailer import Mailer  # noqa: E402
 from app.routes.assistant_api import _action_reply  # noqa: E402
 from app.search import places  # noqa: E402
+from app.skills.batch import BatchPlanner  # noqa: E402
 from app.skills.output_skills import _apr_email, apply_poster_extraction, apr_context  # noqa: E402
 
 
@@ -166,6 +168,34 @@ class Updates(SkillTestCase):
             {'date': '2027-02-14', 'institution': 'APS Ahmednagar', 'module': 'Concert', 'artist': 'Ronu Majumdar', 'accompanying': [{'name': 'Ajeet Pathak'}]},
             {'date': '2027-02-14', 'institution': 'APS Ahmednagar', 'module': 'Concert', 'artist': 'Uma Dogra'}]})
         self.assertEqual([[a['name'] for a in e['artists']] for e in self.st.draft.d['events']], [['Ronu Majumdar', 'Ajeet Pathak'], ['Uma Dogra']])
+
+    # ── sessions after midnight ──────────────────────────────────────────────
+    NIGHT = {'program_type': 'virasat', 'title': 'Overnight', 'host_institution': {'name': 'APS Ahmednagar'}, 'events': [
+        {'date': '2027-02-14', 'start_time': '7:00 pm', 'end_time': '9:00 pm', 'institution': 'APS Ahmednagar', 'module': 'Concert', 'artist': 'Ronu Majumdar'},
+        {'date': '2027-02-14', 'start_time': '12:00', 'end_time': '1:55 am', 'institution': 'APS Ahmednagar', 'module': 'Concert', 'artist': 'Uma Dogra'},
+        {'date': '2027-02-14', 'start_time': '2:00 am', 'end_time': '3:55 am', 'institution': 'APS Ahmednagar', 'module': 'Concert', 'artist': 'Ajeet Pathak'}]}
+    WANT = [('2027-02-14', '19:00', '21:00'), ('2027-02-15', '00:00', '01:55'), ('2027-02-15', '02:00', '03:55')]
+
+    def test_an_overnight_poster_keeps_am_and_moves_the_date(self):
+        when = lambda evs: [(e['date'], e['start_time'], e['end_time']) for e in evs]              # noqa: E731
+        out = apply_poster_extraction(self.ctx, self.NIGHT)
+        self.assertEqual(when(self.st.draft.d['events']), self.WANT)
+        self.assertIn('check the date', out['summary']['events'][1]['notes'][0])
+        self.run_tool('update_event', event_index=2, start_time='02:00', end_time='04:30')         # the time on record, sent back
+        self.assertEqual(when(self.st.draft.d['events'])[2], ('2027-02-15', '02:00', '04:30'))
+
+    def test_an_overnight_poster_in_a_batch(self):
+        planner = BatchPlanner(self.s)
+        plan = planner.build([{'pid': 'p1', 'data': self.NIGHT}], [])
+        prog = plan['programs'][0]
+        self.assertEqual([(e['date'], e['start_time'], e['end_time']) for e in planner.to_draft(prog, []).d['events']], self.WANT)
+        self.assertEqual(sum('check the date' in w for w in prog['warnings']), 2)
+
+    def test_the_invite_ends_the_next_day(self):
+        ics, _ = build_ics([{'date': '2027-02-14', 'start_time': '22:00', 'end_time': '02:00', 'summary': 'x'}], 'APR-1')
+        self.assertIn(b'DTSTART:20270214T163000Z\r\nDTEND:20270214T203000Z', ics)
+        ics, _ = build_ics([{'date': '2027-02-14', 'start_time': '22:00', 'end_time': '21:00', 'summary': 'x'}], 'APR-1')
+        self.assertIn(b'DTEND:20270214T183000Z', ics)                                              # a slip, not a 23-hour concert
 
     # ── the APR email ────────────────────────────────────────────────────────
     def test_the_recipients_are_shown_and_used(self):

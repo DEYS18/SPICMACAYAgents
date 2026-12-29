@@ -297,6 +297,10 @@ class ArtistsSkill(Skill):
             return {'ok': False, 'blocked': 'deceased',
                     'message': f"{rec['name']} is recorded as deceased. If this is a different person with the same "
                                f"name, call select_artist again with acknowledge_flags=true."}
+        if not art_form and len(rec['art_forms']) > 1:       # the one printed for this artist settles it, when it is one of them
+            printed = next((a.get('art_form') for a in ctx.draft.all_artists() if tu.same_person_name(a.get('name'), rec['name'])
+                            or (said and tu.same_person_name(a.get('name'), said))), None)
+            art_form = next((f for f in rec['art_forms'] if printed and tu.normalize(f) == tu.normalize(printed)), None)
         form = art_form or (rec['art_forms'][0] if len(rec['art_forms']) == 1 else rec['art_form'])
         has_photo = bool(ctx.s.poster and ctx.s.poster.stored_artist_photo_path(rec['tid']))
         flags = [f for f in rec['flags'] if f != 'deceased'] if acknowledge_flags else rec['flags']
@@ -428,9 +432,12 @@ class InstitutionsSkill(Skill):
             out['advice'] = 'Not in the directory: offer web_lookup_institution, or add_institution (name, city, state).'
         return out
 
-    @tool('select_institution', 'Set a directory institution on an event (or on all events, e.g. for a Virasat).',
-          {'institution_id': I, 'event_index': I, 'apply_to_all': B}, required=('institution_id',))
-    def select_institution(self, ctx, institution_id, event_index=None, apply_to_all=False):
+    @tool('select_institution', 'Set a directory institution on an event (or on all events, e.g. for a Virasat). Other events printed '
+          'with the same name that are still unmatched take it too.',
+          {'institution_id': I, 'event_index': I, 'apply_to_all': B,
+           'replaces_id': {'type': 'integer', 'description': 'The institution_id chosen before from the same card, when they changed their mind'}},
+          required=('institution_id',))
+    def select_institution(self, ctx, institution_id, event_index=None, apply_to_all=False, replaces_id=None):
         rec = ctx.s.index.get_institution(institution_id)
         if not rec:
             return {'ok': False, 'error': f'No institution with ID {institution_id}.'}
@@ -438,16 +445,18 @@ class InstitutionsSkill(Skill):
             if not ctx.draft.d['events']:
                 ctx.draft.add_event()
             apply_institution(ctx, None, rec, apply_all=True)
-            where = 'all events'
+            where, applied = 'all events', list(range(len(ctx.draft.d['events'])))
         else:
             idx = event_index if event_index is not None else ctx.draft.default_event_index(create=True)
             if idx is None:
                 return {'ok': False, 'error': 'Which event is this for? Pass event_index.'}
-            apply_institution(ctx, idx, rec)
-            where = f'event {idx + 1}'
+            applied = sorted([idx] + ctx.draft.events_sharing_institution(idx, replaces_id))
+            for i in applied:
+                apply_institution(ctx, i, rec)
+            where = f"events {', '.join(str(i + 1) for i in applied)}" if len(applied) > 1 else f'event {idx + 1}'
         return {'ok': True, 'selected': {'institution_id': rec['sid'], 'name': rec['institution_name'],
                                          'city': rec['city'], 'state': rec['state']}, 'applied_to': where,
-                'email_on_file': bool(rec.get('email'))}
+                'applied_events': applied, 'email_on_file': bool(rec.get('email'))}
 
     @tool('add_institution', 'Add an institution that is not in the directory (after confirming with the coordinator). The state is '
           'filled in when the city is well known; otherwise use lookup_city_state.',
@@ -478,9 +487,10 @@ class InstitutionsSkill(Skill):
         ctx.s.index.invalidate()
         rec = {'sid': sid, 'institution_name': name, 'city': city, 'state': state, 'email': email, 'phone': phone}
         idx = event_index if event_index is not None else ctx.draft.default_event_index(create=True)
-        if idx is not None:
-            apply_institution(ctx, idx, rec)
-        return dict({'ok': True, 'institution_id': sid, 'applied_to_event': idx}, **({'state_note': state_note} if state_note else {}))
+        applied = [] if idx is None else sorted([idx] + ctx.draft.events_sharing_institution(idx))
+        for i in applied:
+            apply_institution(ctx, i, rec)
+        return dict({'ok': True, 'institution_id': sid, 'applied_to_event': idx, 'applied_events': applied}, **({'state_note': state_note} if state_note else {}))
 
     @tool('lookup_city_state', 'Find the state of an Indian city, from a built-in list and then the web. Use it when the coordinator '
           'gives a city but not its state, before asking. Say what it found and let them correct it.', {'city': S}, required=('city',))

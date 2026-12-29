@@ -63,10 +63,16 @@
   const t12 = hhmm => { if (!hhmm) return ''; const [h, m] = hhmm.split(':').map(Number); return ((h % 12) || 12) + ':' + String(m).padStart(2, '0') + (h < 12 ? ' am' : ' pm'); };
   const timeText = (a, b) => a ? t12(a) + (b ? ' - ' + t12(b) : '') : '';
 
+  // While several choice cards are being answered the screen keeps its place, and a button leads down to the reply.
+  let holding = false;
+  const jump = $('#jump');
+  function hold(on) { holding = on; if (jump) jump.hidden = !on; }
+  if (jump) jump.addEventListener('click', () => { hold(false); scrollEnd(true); });
+  msgs.addEventListener('scroll', () => { if (holding && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 8) hold(false); });
   let scrollQueued = false;
   function scrollEnd(force) {
     const near = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 160;
-    if ((!force && !near && !S.follow) || scrollQueued) return;
+    if (holding || (!force && !near && !S.follow) || scrollQueued) return;
     scrollQueued = true;
     requestAnimationFrame(() => { scrollQueued = false; msgs.scrollTo({ top: msgs.scrollHeight, behavior: 'auto' }); });
   }
@@ -103,7 +109,16 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { t.hidden = true; }, 4200);
   }
-  function setBusy(v) { S.busy = v; sendBtn.disabled = v; }
+  function setBusy(v) { S.busy = v; sendBtn.disabled = v; if (!v) setTimeout(nextTap, 0); }
+  // Choices tapped quickly one after another are saved in that order, one at a time, so none is lost.
+  const taps = [];
+  function tap(run, stay) { taps.push({ run, stay }); if (stay) hold(true); nextTap(); }
+  async function nextTap() {
+    if (S.busy || !taps.length) return;
+    const t = taps.shift();
+    setBusy(true); hold(t.stay);
+    try { await t.run(); } finally { setBusy(false); }
+  }
 
   // ── turns ───────────────────────────────────────────────────────────────
   function renderTurn(r, opts) {
@@ -121,17 +136,20 @@
   async function send(text) {
     text = (text || '').trim();
     if (!text || S.busy) return;
-    addMsg('user', text);
     input.value = ''; autosize();
-    setBusy(true); typing(true);
-    try { renderTurn(await api('/chat', { message: text, language: prefs.lang })); }
-    catch (e) { typing(false); toast(e.message); }
-    finally { setBusy(false); }
+    hold(false); setBusy(true);
+    try { await ask(text); } finally { setBusy(false); }
+  }
+  async function ask(text) {
+    addMsg('user', text);
+    typing(true);
+    try { const r = await api('/chat', { message: text, language: prefs.lang }); renderTurn(r); return r; }
+    catch (e) { typing(false); toast(e.message); return null; }
   }
   async function action(type, payload, cont) {
     if (cont || type === 'start_recipe') typing(true);
-    try { renderTurn(await api('/action', { type, payload, continue: !!cont }), { speak: !!cont }); }
-    catch (e) { typing(false); toast(e.message); }
+    try { const r = await api('/action', { type, payload, continue: !!cont }); renderTurn(r, { speak: !!cont }); return r; }
+    catch (e) { typing(false); toast(e.message); return null; }
   }
   const runTool = (name, args, label) => action('run_tool', { name, args: args || {}, label }, S.aiReady);
   async function speakReply(text) {
@@ -142,13 +160,43 @@
   // ── cards in the conversation ───────────────────────────────────────────
   function renderUI(ui) {
     S.keepScroll = false;
+    turnNo++;
     (ui.candidates || []).forEach(renderCandidates);
     (ui.cards || []).forEach(renderCard);
     (ui.artifacts || []).forEach(renderArtifact);
     if (!S.keepScroll || (ui.artifacts || []).length || (ui.candidates || []).length) scrollEnd(S.follow);
   }
+  // The "Which one did you mean?" cards on the screen. A card keeps showing its choice, and another option can be tapped to change it.
+  const choices = [];
+  let turnNo = 0;
+  const ADD = '__add__', nameKey = s => String(s || '').trim().toLowerCase();
+  function pick(c, id) {
+    c.picked = id;
+    c.row.classList.toggle('answered', !!id);
+    c.options.forEach((b, oid) => { b.classList.toggle('picked', oid === id); b.setAttribute('aria-pressed', String(oid === id)); b.disabled = oid === id; });
+  }
+  // Are other cards of the same message still waiting? Those asking the same question are answered by the same tap.
+  const othersOpen = c => choices.some(x => x !== c && x.turn === c.turn && !x.picked && !(x.kind === c.kind && nameKey(x.query) === nameKey(c.query)));
+  function markSettled(s) {
+    choices.forEach(x => {
+      const here = x.kind === s.kind && x.options.has(String(s.id)) &&
+        (x.kind === 'institution' ? x.at != null && (s.events || []).includes(x.at) : x.kind === 'artist' && nameKey(x.query) === nameKey(s.said));
+      if (here) pick(x, String(s.id));
+    });
+  }
+  function choose(c, id, run) {
+    const before = c.picked, stay = othersOpen(c);
+    pick(c, id);
+    tap(async () => {
+      const r = await run(before && before !== ADD ? before : undefined, stay);
+      if (!r || (id !== ADD && !r.settled)) pick(c, before);        // not saved: the card is open again
+      else if (r.settled) markSettled(r.settled);
+    }, stay);
+  }
   function renderCandidates(g) {
     const row = el('div', { class: 'cand-row' });
+    const c = { kind: g.kind, query: g.query, at: g.event_index, turn: turnNo, row, options: new Map(), picked: null };
+    choices.push(c);
     g.items.forEach(it => {
       const flags = it.flags || [], deceased = flags.includes('deceased');
       const b = el('button', { class: 'cand ' + (it.band || ''), type: 'button' }, el('strong', {}, it.label), it.meta ? el('span', {}, it.meta) : null,
@@ -160,16 +208,17 @@
           if (!confirm(it.label + ' is recorded as deceased. Is this a different person with the same name?')) return;
           payload.acknowledge_flags = true;
         }
-        row.querySelectorAll('button').forEach(x => { x.disabled = true; });
-        b.classList.add('strong');
-        action('select_candidate', payload, S.aiReady);
+        choose(c, String(it.id), (replaces, stay) => action('select_candidate', Object.assign(payload, { replaces, more_on_screen: stay }), S.aiReady));
       });
+      c.options.set(String(it.id), b);
       row.append(b);
     });
     if (g.allow_add && g.query) {
       const what = g.kind === 'institution' ? 'institution' : 'artist';
-      row.append(el('button', { class: 'cand add', type: 'button', onclick: () => send('"' + g.query + '" is a new ' + what + '; please add it.') },
-        el('strong', {}, '+ Add as new'), el('span', {}, 'Not in this list')));
+      const add = el('button', { class: 'cand add', type: 'button', onclick: () => choose(c, ADD, () => ask('"' + g.query + '" is a new ' + what + '; please add it.')) },
+        el('strong', {}, '+ Add as new'), el('span', {}, 'Not in this list'));
+      c.options.set(ADD, add);
+      row.append(add);
     }
     msgs.append(el('div', { class: 'cands' }, el('h3', {}, g.title), row));
   }
@@ -816,6 +865,7 @@
     S.aiReady = !!r.ai_ready; S.voiceCaps = r.voice || {}; S.recipes = r.recipes || [];
     $('#ai-status').hidden = S.aiReady;
     msgs.innerHTML = '';
+    choices.length = taps.length = 0; hold(false);
     const fresh = !(r.history && r.history.length);
     document.body.classList.toggle('is-empty', fresh);
     if (!fresh) r.history.forEach(m => addMsg(m.role, m.text));

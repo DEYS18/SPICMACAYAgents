@@ -382,6 +382,33 @@ class ProgramDraft:
         """Names on the program that are not a directory record: the portal keeps artists by id, so these would be left out of it."""
         return [a for a in self.all_artists() if not a.get('artist_id')]
 
+    def artists_to_match(self):
+        """[(artist, event_index)] still to be matched or added, each person once; event_index is None for the program's own list."""
+        out = []
+        for lst, at in [(self.program_artists(), None)] * (not self.d['events']) + \
+                [(self.effective_artists(e), i if e.get('artists') is not None else None) for i, e in enumerate(self.d['events'])]:
+            out += [(a, at) for a in lst if a.get('name') and not a.get('artist_id')
+                    and not any(tu.same_person_name(a['name'], b['name']) for b, _ in out)]
+        return out
+
+    def events_sharing_institution(self, idx, replaces_id=None):
+        """The other events a choice of institution for event `idx` also settles: those printed with the same name (and not another city)
+        that are still unmatched and, when an earlier choice (`replaces_id`) is changed, those that took that one."""
+        own = self.event(idx)
+        name, city, unmatched = tu.normalize(own.get('institution_name') or ''), tu.normalize(own.get('city') or ''), not own.get('institution_id')
+        out = []
+        for i, e in enumerate(self.d['events']):
+            if i == idx:
+                continue
+            if e.get('institution_id'):
+                if replaces_id and str(e['institution_id']) == str(replaces_id):
+                    out.append(i)
+            elif unmatched and name and tu.normalize(e.get('institution_name') or '') == name:
+                theirs = tu.normalize(e.get('city') or '')
+                if not city or not theirs or city == theirs:
+                    out.append(i)
+        return out
+
     def remove_artist(self, ref, event_index=None) -> bool:
         probe = {'artist_id': ref if str(ref).isdigit() else None, 'name': ref}
         hit = False

@@ -791,11 +791,13 @@ class PostersSkill(Skill):
 POSTER_PROMPT = """You are reading a SPIC MACAY program poster to pre-fill program records. Return ONLY a JSON object:
 {"program_type": "single" (one artist, one venue, one date) | "circuit" (one artist, several institutions or dates) | "virasat" (one institution, several sessions or artists; also when the poster says Virasat or Mini Virasat),
  "title": "series or festival name as printed, e.g. Virasat 2026", "module": "the main programme type as printed",
+ "year": "the year of this programme wherever the poster prints it (with a date, in the title or the series, e.g. 2026 or 2026-27), else null",
  "chapter": "the SPIC MACAY chapter or heritage club that hosts it",
  "host_institution": {"name": "...", "city": "...", "state": "..."},
  "main_artist": {"name": "full name with honorific as printed", "art_form": "..."},
  "accompanying": [{"name": "...", "art_form": "Tabla, Harmonium, ..."}],
- "events": [{"date": "YYYY-MM-DD", "end_date": "YYYY-MM-DD only for a workshop or intensive running on consecutive days",
+ "events": [{"date": "YYYY-MM-DD; when no year is printed, only the day and month, e.g. 15 January", "weekday": "the day of the week printed with the date, e.g. Thursday, else null",
+             "end_date": "written like date, only for a workshop or intensive running on consecutive days",
              "start_time": "7:00 pm", "end_time": "8:30 pm", "institution": "...", "city": "...", "state": "...", "venue": "hall or room",
              "module": "Concert | Lecture Demonstration | Workshop | Baithak | Yoga | Cinema Classic | ...",
              "film": "title of the film being screened (Cinema Classic only, else null)",
@@ -804,7 +806,15 @@ POSTER_PROMPT = """You are reading a SPIC MACAY program poster to pre-fill progr
  "contacts": [{"name": "...", "phone": "..."}], "notes": "anything else useful"}
 Rules: one event per concert or session; a workshop running on several consecutive days is ONE event with date and end_date.
 A screening or talk without a performing artist has "artist": null. Never invent entries; use empty lists when the poster names none.
-Do not list the main artist among the accompanying artists. Dates on the poster are in 2026 unless printed otherwise.
+Accompanying artists are often not labelled. The main artist is named largest or in the middle; a musician named in smaller type directly under the
+main artist's name or photo, or beside or below them in the same picture, usually with an instrument (Tabla, Harmonium, Mridangam, Ghatam, Violin, ...),
+is an accompanying artist even when the poster never says "accompanied by"; so is every name after "accompanied by", "also featuring" or "with", even
+in small print. Give the instrument as art_form only when it is printed, else null: do not supply it from what you know. When sessions have different
+main artists, put an accompanist under a session only if the poster shows which one it is; otherwise only in the list for the whole poster.
+Never list as accompanying: the main artist, an artist with a session, date or time of their own, people the poster remembers or is dedicated to, gurus,
+guests, speakers, hosts, organisers, sponsors and contacts.
+Never guess a year: when the poster prints none for this programme, "year" is null and the dates are only the day and month. A year printed for something
+else, such as an advertisement for another event or an anniversary, does not count.
 Always give a time with its am or pm: "7:00 pm", "12:00 am" (midnight), "2:00 am"; a printed 18:00 is "6:00 pm". A range that prints am or pm once,
 such as "12:00 to 1:55 am", means both. When none is printed, tell it from the rest of the poster ("evening", the order of the sessions in an
 overnight programme); if that does not settle it, give the time without am or pm.
@@ -857,6 +867,9 @@ def _resolve_artist(ctx, name, art_form, role, event_index=None):
     return {'name': name, 'role': role, 'status': 'choose' if r['matches'] else 'not_found'}
 
 
+MAX_ACCOMPANYING = 20     # an overnight or festival poster can name a dozen
+
+
 def apply_poster_extraction(ctx, data):
     d = ctx.draft
     ptype = (data.get('program_type') or '').lower()
@@ -864,7 +877,7 @@ def apply_poster_extraction(ctx, data):
                                       'module': data.get('module'), 'chapter': data.get('chapter')}.items() if v})
     summary = {'program_type': d.d['program_type'], 'artists': [], 'events': []}
     main, events, notes = data.get('main_artist') or {}, data.get('events') or [], []
-    named = lambda xs: [a for a in (xs or [])[:6] if a.get('name')]                                 # noqa: E731
+    named = lambda xs: [a for a in (xs or [])[:MAX_ACCOMPANYING] if a.get('name')]                                 # noqa: E731
     mains = [n.strip() for n in (main.get('name') or '').split(';') if n.strip()]      # "A; B" on a double bill is two people
     # Sessions with different main artists (a Virasat, or a double bill) each get their own artist, and their own accompanists
     # when the poster says who they are.
@@ -878,9 +891,9 @@ def apply_poster_extraction(ctx, data):
     if not own_acc:
         for acc in named(data.get('accompanying')):
             summary['artists'].append(_resolve_artist(ctx, acc['name'], acc.get('art_form'), 'accompanying'))
-    when = dt.poster_sessions(events)
+    when = dt.poster_sessions(events, year=data.get('year'))
     items = [dict({k: e.get(k) for k in ('date', 'institution', 'city', 'state', 'start_time', 'end_time', 'module', 'film') if e.get(k)},
-                  **{k: v for k, v in (('date', w['date'] if w['moved'] else None), ('start_time', dt.format_time(w['start'])),
+                  **{k: v for k, v in (('date', w['date']), ('start_time', dt.format_time(w['start'])),
                                        ('end_time', dt.format_time(w['end']))) if v}) for e, w in zip(events, when)]
     rows = add_events_impl(ctx, items, replace_existing=bool(events))
     for row, w in zip(rows, when):

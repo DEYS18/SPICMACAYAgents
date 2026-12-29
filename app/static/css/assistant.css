@@ -82,6 +82,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .cand strong { display: block; font-weight: 600; line-height: 1.25; }
 .cand span { display: block; font-size: 14px; color: var(--mitti); }
 .cand.exact, .cand.strong { border-color: var(--haldi); background: var(--kesar); }
+.cand.picked, .cand.picked:disabled { border-color: var(--kumkum); background: var(--kesar); opacity: 1; }
+.cand.picked strong::after { content: " \2713"; }
+.cand-row.answered .cand:not(.picked) { border-color: var(--line); background: var(--page); }
+/* the screen stays where it is while several cards are answered; this leads down to the reply */
+.jump { position: relative; height: 0; z-index: 2; }
+.jump button { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); min-height: 40px; padding: 7px 18px; border: 0; border-radius: 999px;
+  background: var(--sindoor); color: var(--on-sindoor, #fff); font: inherit; font-size: 15px; font-weight: 600; white-space: nowrap; cursor: pointer; box-shadow: 0 2px 10px rgba(42, 27, 20, .25); }
+.jump button:hover { background: var(--kumkum); }
 .cand.add { border-style: dashed; color: var(--kumkum); }
 .cand .flag { display: inline-block; margin-top: 5px; font-size: 12.5px; padding: 1px 8px; border-radius: 99px; background: var(--line); color: var(--kajal); }
 

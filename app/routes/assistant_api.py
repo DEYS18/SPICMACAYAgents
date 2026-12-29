@@ -10,6 +10,7 @@ import time
 from flask import Blueprint, Response, abort, current_app, jsonify, request, send_file, session
 
 from app.agents import prompts
+from app.agents.choices import saved_text, tap_reply
 from app.core.auth import assistant_user, current_user, is_admin, require_assistant
 from app.core.text_utils import clean_for_speech
 from app.services.voice_service import BROWSER_LOCALES, build_vocabulary_prompt
@@ -173,7 +174,7 @@ def action():
     typ, p = body.get('type'), body.get('payload') or {}
     st = _state()
     ctx = SkillContext(s, st, actor=_actor(), via='button')
-    note = res = None
+    note = res = settled = None
     try:
         if typ == 'select_candidate':
             kind = p.get('kind')
@@ -181,9 +182,13 @@ def action():
                 res = s.registry.execute('select_artist', {'artist_id': p.get('id'), 'role': p.get('role') or 'main',
                                                            'event_index': p.get('event_index'), 'said': p.get('said'),
                                                            'acknowledge_flags': p.get('acknowledge_flags')}, ctx)
+                # another accompanist chosen on the same card takes the first one's place (a new main artist always does)
+                if res.get('ok') and p.get('replaces') and str(p['replaces']) != str(p.get('id')) and res['selected']['role'] != 'main':
+                    st.draft.remove_artist(p['replaces'], p.get('event_index'))
                 note = f"[Tapped artist: {p.get('label')} as {p.get('role') or 'main'} artist]"
             elif kind == 'institution':
-                res = s.registry.execute('select_institution', {'institution_id': p.get('id'), 'event_index': p.get('event_index')}, ctx)
+                res = s.registry.execute('select_institution', {'institution_id': p.get('id'), 'event_index': p.get('event_index'),
+                                                                'replaces_id': p.get('replaces')}, ctx)
                 note = f"[Tapped institution: {p.get('label')}]"
             elif kind == 'coordinator':
                 res = s.registry.execute('add_coordinator', {'email': p.get('email') or p.get('id'), 'name': p.get('label'),
@@ -191,6 +196,8 @@ def action():
                 note = f"[Tapped coordinator: {p.get('label')}]"
             else:
                 return jsonify({'error': 'Unknown choice'}), 400
+            if res.get('ok'):       # the page marks every card this choice answered
+                settled = {'kind': kind, 'id': p.get('id'), 'said': p.get('said'), 'events': res.get('applied_events')}
         elif typ == 'update_field':
             res = {'ok': True, 'notes': st.draft.patch(p.get('path'), p.get('value'))}
             note = f"[Edited {p.get('path')} in the draft to {p.get('value')!r}]"
@@ -268,16 +275,18 @@ def action():
             return jsonify({'error': f'Unknown action {typ}'}), 400
     except (IndexError, KeyError, ValueError, TypeError) as e:
         res = {'ok': False, 'error': str(e).strip("'")}
+    chosen = settled and settled['kind'] in ('artist', 'institution')
+    reply = tap_reply(ctx, res, bool(p.get('more_on_screen')), st.language) if chosen else None
     if note:
         brief = {k: v for k, v in (res or {}).items() if k in ('ok', 'error', 'selected', 'apr_number', 'email', 'emailed_to', 'problems', 'sent', 'failed',
                                                                  'dry_run', 'saved', 'message', 'advice', 'blocked', 'notes')}
         st.history.append({'role': 'user', 'content': f"{note} Result: {json.dumps(brief, default=str, ensure_ascii=False)[:700]}"})
-    if body.get('continue') and s.llm_factory and typ not in ('update_field', 'set_language', 'set_recipe'):
-        return _finish(st, s.orchestrator.run_turn(st, None, actor=_actor(), ui=ctx.ui))
-    reply = _action_reply(res)
+    if not reply and body.get('continue') and s.llm_factory and typ not in ('update_field', 'set_language', 'set_recipe'):
+        return _finish(st, dict(s.orchestrator.run_turn(st, None, actor=_actor(), ui=ctx.ui), settled=settled))
+    reply = reply or _action_reply(res) or (saved_text(res, st.language) if chosen else None)
     if reply:
         st.history.append({'role': 'assistant', 'content': reply})
-    return _finish(st, _payload(st, ctx.ui.to_dict(), reply))
+    return _finish(st, dict(_payload(st, ctx.ui.to_dict(), reply), settled=settled))
 
 
 def _batch_action(s, st, ctx, typ, p):

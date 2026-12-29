@@ -82,6 +82,28 @@ class DateTests(unittest.TestCase):
         self.assertEqual(alone['date'], '2026-10-12')
         self.assertIn('night after', alone['notes'][0])
         self.assertEqual(read((None, None), ('nonsense', 'nonsense')), [(None, None), (None, None)])
+        # A poster that prints the new day itself after midnight needs no note.
+        self.assertFalse(any(s['notes'] for s in dt.poster_sessions([{'date': d, 'start_time': t} for d, t in (
+            ('2026-10-12', '10 pm'), ('2026-10-13', '12 am'), ('2026-10-13', '2 am'))], T)))
+
+    def test_a_poster_without_a_year(self):
+        now = date(2026, 12, 28)
+
+        def read(year, *rows):
+            return [(s['date'], s['end_date']) for s in dt.poster_sessions([dict(zip(('date', 'end_date'), r)) for r in rows], now, year)]
+        self.assertEqual(read(None, ('15 January',)), [('2027-01-15', None)])                       # the closest to today
+        self.assertEqual(read(None, ('20 November',)), [('2026-11-20', None)])                      # a concert just past
+        self.assertEqual(read('null', ('30 December', '2 January')), [('2026-12-30', '2027-01-02')])
+        self.assertEqual(read(None, ('2025-03-29',), ('30 March',)), [('2025-03-29', None), ('2025-03-30', None)])
+        self.assertEqual(read('2025', ('29 March',), ('20 December',)), [('2025-03-29', None), ('2025-12-20', None)])
+        self.assertEqual(read(2025, ('30 December',), ('2 January',)), [('2025-12-30', None), ('2026-01-02', None)])
+        self.assertEqual(read('2025-26', ('20 November',), ('15 January',)), [('2025-11-20', None), ('2026-01-15', None)])
+        note = lambda **e: ' '.join(dt.poster_sessions([e], now, e.pop('year', None))[0]['notes'])  # noqa: E731
+        self.assertIn('Check the year', note(date='15 January'))
+        self.assertIn('19 Feb 2027 is a Friday; it is a Thursday in 2026', note(date='19 February', weekday='Thursday'))
+        self.assertIn('says Thursday', note(date='15 जनवरी', weekday='गुरुवार'))
+        self.assertNotIn('says', note(date='Friday, 19th February'))
+        self.assertEqual(note(date='15 January', year='2026') + note(date='2026-01-15'), '')
 
 
 class SearchTests(unittest.TestCase):

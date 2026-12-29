@@ -191,6 +191,16 @@ class Updates(SkillTestCase):
         self.assertEqual([(e['date'], e['start_time'], e['end_time']) for e in planner.to_draft(prog, []).d['events']], self.WANT)
         self.assertEqual(sum('check the date' in w for w in prog['warnings']), 2)
 
+    def test_who_accompanies_whom_is_not_guessed(self):
+        acc = [{'name': f'Player Number{c}', 'art_form': 'Tabla'} for c in 'ABCDEFGH']
+        prog = lambda data: BatchPlanner(self.s).build([{'pid': 'p1', 'data': data}], [])['programs']    # noqa: E731
+        both = dict(self.NIGHT, main_artist={'name': 'Ronu Majumdar'}, accompanying=acc)
+        self.assertEqual(sum('who accompanies whom' in w for p in prog(both) for w in p['warnings']), 1)
+        one = dict(both, events=both['events'][:1])
+        self.assertFalse(any('who accompanies whom' in w for p in prog(one) for w in p['warnings']))
+        apply_poster_extraction(self.ctx, dict(one, program_type='single'))
+        self.assertEqual(len(self.st.draft.d['accompanying']), 8)                                  # none dropped after the sixth
+
     def test_the_invite_ends_the_next_day(self):
         ics, _ = build_ics([{'date': '2027-02-14', 'start_time': '22:00', 'end_time': '02:00', 'summary': 'x'}], 'APR-1')
         self.assertIn(b'DTSTART:20270214T163000Z\r\nDTEND:20270214T203000Z', ics)

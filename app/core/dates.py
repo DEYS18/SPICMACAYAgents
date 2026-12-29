@@ -310,19 +310,60 @@ def parse_times(start, end, known_start=None, known_end=None) -> tuple:
     return a, b
 
 
-def poster_sessions(events, today: Optional[date] = None) -> list:
-    """The dates and times of a poster's sessions, in the order printed: [{date, start, end, moved, notes}], HH:MM and ISO.
+def _poster_date(raw, near, today, year=None) -> tuple:
+    """(date, was its year printed with it). A date without a year takes the poster's `year` ("2026", or a season such as
+    "2026-27", April to March); when the poster has none, it is the date closest to `near` (another date on it), else to today."""
+    s = ' '.join(w for w in str(raw or '').replace(',', ' ').split() if w.lower().strip('.()') not in WEEKDAYS)
+    a, b = parse_date(s, date(2001, 7, 1)), parse_date(s, date(2011, 7, 1))
+    if not (a and b and a.iso[:4] != b.iso[:4]):
+        return parse_date(s, today), True
+    y = re.search(r'(?<!\d)(20\d\d)(?:\s*[-/\u2013]\s*(?:20)?(\d\d)(?!\d))?', str(year or ''))
+    if not y:
+        return parse_date(s, near or today), False
+    yy = int(y[1]) + (int(y[1]) % 100 + 1 == int(y[2] or -1) and int(a.iso[5:7]) < 4)
+    d = parse_date(f'{yy}{a.iso[4:]}')
+    if d and near and (near - date.fromisoformat(d.iso)).days > 180:         # 30 December, then 2 January
+        d = parse_date(f'{yy + 1}{a.iso[4:]}')
+    return d, False
+
+
+def _year_note(day: ParsedDate, weekday) -> str:
+    note = f'The poster prints no year: read as {day.iso[:4]}, the closest to today. Check the year.'
+    wd = next((WEEKDAYS[w] for w in re.split(r'[\s,.()/-]+', str(weekday or '').lower()) if w in WEEKDAYS), None)
+    d = date.fromisoformat(day.iso)
+    if wd is None or d.weekday() == wd:
+        return note
+    says, is_ = _WD_WORDS[wd][0].capitalize(), _WD_WORDS[d.weekday()][0].capitalize()
+    note += f' The poster says {says}, but {d.day} {d.strftime("%b %Y")} is a {is_}'
+    for y in (d.year - 1, d.year + 1):
+        other = parse_date(f'{y}-{d.month}-{d.day}')
+        if other and date.fromisoformat(other.iso).weekday() == wd:
+            return note + f'; it is a {says} in {y}.'
+    return note + '.'
+
+
+def poster_sessions(events, today: Optional[date] = None, year=None) -> list:
+    """The dates and times of a poster's sessions, in the order printed: [{date, end_date, start, end, moved, notes}], HH:MM and ISO.
+    `year` is the one printed elsewhere on the poster, such as in its title. When it prints none, its first date is the one
+    closest to today, and its other dates are the ones closest to that.
     An overnight programme is printed under the evening's date, so a session that starts after midnight and follows that
     evening's sessions belongs to the next calendar day. `notes` says what was assumed, for the coordinator to check."""
-    out, prev = [], None
+    out, prev, today = [], None, today or date.today()
+    printed = (_poster_date(e.get(k), None, today) for e in events or [] for k in ('date', 'end_date'))
+    near = next((date.fromisoformat(d.iso) for d, has_year in printed if d and has_year), None)
+    guessed = near is None and not re.search(r'(?<!\d)20\d\d', str(year or ''))          # no year anywhere on the poster
     for e in events or []:
-        day, (st, en) = parse_date(e.get('date'), today), parse_times(e.get('start_time'), e.get('end_time'))
+        (day, _), (st, en) = _poster_date(e.get('date'), near, today, year), parse_times(e.get('start_time'), e.get('end_time'))
+        near = near or (date.fromisoformat(day.iso) if day else None)
+        last = _poster_date(e.get('end_date'), date.fromisoformat(day.iso) if day else near, today)[0]
         start, end = (st or {}).get('start'), en['start'] if en else (st or {}).get('end')
         m, place, notes, moved = _minutes(start) if start else None, str(e.get('institution') or '').strip().lower(), [], False
         for raw, t in ((e.get('start_time'), st), (e.get('end_time'), en)):
             if t and t['ambiguous']:
                 notes.append(f'The time {str(raw).strip()} has no am or pm on the poster: read as {t["display"]}, check it.')
-        iso = day.iso if day else None
+        if day and guessed:
+            notes.append(_year_note(day, f"{e.get('weekday') or ''} {e.get('date')}"))
+        iso, night = day.iso if day else None, False
         if day and m is not None and not (e.get('end_date') and str(e['end_date']) != str(e.get('date'))):
             if prev and prev['day'] == iso and (not place or not prev['place'] or place == prev['place']):
                 moved = (m < 4 * 60 and prev['m'] >= 17 * 60) or (prev['moved'] and prev['m'] <= m < 6 * 60)
@@ -330,10 +371,13 @@ def poster_sessions(events, today: Optional[date] = None) -> list:
                 iso = (date.fromisoformat(iso) + timedelta(days=1)).isoformat()
                 notes.append(f'The {format_time(start)} session is printed with the evening of {day.display}, so it is on '
                              f'{display_date(iso)}: check the date.')
+            elif m < 4 * 60 and prev and prev['day'] and (prev['night'] and prev['day'] == iso or prev['m'] >= 17 * 60 and
+                                                          date.fromisoformat(iso) - date.fromisoformat(prev['day']) == timedelta(days=1)):
+                night = True                                  # the poster itself prints the new day after midnight
             elif m < 4 * 60:
                 notes.append(f'This session starts at {format_time(start)} on {day.display}: check that the poster does not mean the night after.')
-        prev = {'day': day.iso if day else None, 'm': -1 if m is None else m, 'place': place, 'moved': moved}
-        out.append({'date': iso, 'start': start, 'end': end, 'moved': moved, 'notes': notes})
+        prev = {'day': day.iso if day else None, 'm': -1 if m is None else m, 'place': place, 'moved': moved, 'night': night}
+        out.append({'date': iso, 'end_date': last.iso if last else None, 'start': start, 'end': end, 'moved': moved, 'notes': notes})
     return out
 
 

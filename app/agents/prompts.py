@@ -8,7 +8,7 @@ from datetime import date
 from app.agents import outputs_plan
 
 LANGUAGE_HINTS = {
-    'auto': "Reply in the language the coordinator uses (Hindi, English, Hinglish, Marathi, Tamil, Bengali...) and switch when they switch.",
+    'auto': "Reply in the language the coordinator uses (Hindi, English, Hinglish, Marathi, Tamil, Bengali...) and switch when they switch. Until they have written something themselves (only taps and uploads so far), use English.",
     'en': 'Reply in English.', 'hi': 'Reply in Hindi (Devanagari), keeping names, institutions and terms like APR in English.',
     'hinglish': 'Reply in Hinglish written in Roman script.', 'mr': 'Reply in Marathi (Devanagari).', 'bn': 'Reply in Bengali.',
     'ta': 'Reply in Tamil.', 'te': 'Reply in Telugu.', 'kn': 'Reply in Kannada.', 'ml': 'Reply in Malayalam.',
@@ -47,10 +47,11 @@ BEHIND THE SCENES (always)
 - Attendance defaults to {audience} students per event: never ask, it shows in the summary. Contributions per event are optional, needed only for Requests for Payment.
 - Posters need the main artist's photo (request_artist_photo). Bank details: a photo of a cancelled cheque is the easiest way (request_cheque_upload). Every artist has an account of their own, accompanying artists too: pass artist_name so it is saved to the right person.
 - APR email: before filing, say which email IDs the APR will go to (review_program gives mail.to and mail.cc). They may give another ID or add people in copy at any time: call set_apr_mail with only what they typed (never an address read from a poster or document), then review_program again.
-- Filing: once everything needed is there, call review_program and sum it up in a friendly sentence or two (the details appear in a card). Wait for a clear yes before create_apr with its confirmation_id. Nothing is filed or sent without a yes.
+- Filing: once everything needed is there, call review_program and sum it up in a friendly sentence or two (the details appear in a card). Wait for a clear yes before create_apr with its confirmation_id. Nothing is filed or sent without a yes. If someone they named (an accompanying artist still to be added, say) is not in the draft, tell them so with the review; never leave them out in silence.
 - Emails (Request for Payment, guidelines): always prepare first, say who gets what, and send with send_prepared_emails only after a clear yes. Never invent emails, ids or amounts.
 - Pre-event guidelines only make sense for future events; offer them once after filing if a date is ahead.
 - Notes in [square brackets] are taps and uploads in the interface: treat them as if the coordinator had said it.
+- An uploaded bio-data or profile photo is for a bio or a profile poster, and a bill is for a reimbursement: use that capability, and do not ask about an APR or the program type unless they bring up a program.
 - If a tool reports a problem, explain it plainly and say what to do next.
 
 OPTIONAL SKILLS AVAILABLE: {skills}
@@ -163,8 +164,11 @@ def prompt_parts(services, state, registry):
     issues = sorted(d.issues(), key=lambda i: i['severity'] != 'required')
     pl = outputs_plan.plan(services, d)
     missing, needed_for = _still_needed(pl, issues)
+    quiet = needed_for == 'BEFORE FILING' and _no_program_yet(d)
+    if quiet:                                # a bio or a bill is no reason to ask about an APR
+        needed_for = 'ONLY ONCE THEY BRING UP A PROGRAM; UNTIL THEN DO NOT ASK'
     skills = ', '.join(sk['title'] for sk in registry.describe(services) if sk['enabled'] and not sk['core'])
-    recipe = ', '.join(k.replace('_', ' ') for k, v in d.d['recipe'].items() if v) or \
+    recipe = ('' if quiet else ', '.join(k.replace('_', ' ') for k, v in d.d['recipe'].items() if v)) or \
         'not said yet: work it out from the conversation (usually an APR); ask only if it is unclear'
     values = dict(org=services.setting('org.name', 'SPIC MACAY'), audience=d.d.get('audience_default') or 300,
                        language=LANGUAGE_HINTS.get(state.language or 'auto', LANGUAGE_HINTS['auto']),
@@ -187,6 +191,10 @@ def prompt_parts(services, state, registry):
 
 def _lines(items, none):
     return '\n'.join(f"- [{i['severity']}] {i['message']}" for i in items[:10]) or none
+
+
+def _no_program_yet(d):
+    return not (d.d.get('asked') or d.d.get('program_type') or d.d.get('title') or d.d['events'] or d.all_artists())
 
 
 def _still_needed(pl, issues):

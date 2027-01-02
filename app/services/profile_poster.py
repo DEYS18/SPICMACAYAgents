@@ -76,8 +76,9 @@ _REMARKS = [re.compile(p, re.I) for p in (
 MIN_TEXT, MIN_POINTS = 300, 3
 
 
-def text_problems(section, text, final=False):
-    """What is wrong with a section's text before it is drawn; the texts are printed exactly as written."""
+def text_problems(section, text, final=False, can_be_final=True):
+    """What is wrong with a section's text before it is drawn; the texts are printed exactly as written.
+    can_be_final: the material may have nothing more to give (not so for an art form, which general knowledge can fill)."""
     points = [re.sub(r'^\s*[-*]\s+', '', p).strip() for p in re.split(r'[\r\n\u2022\u25cf]+', text or '')]
     points = [p for p in points if p]
     out, remarks = [], [p for p in points if any(r.search(p) for r in _REMARKS)]
@@ -88,8 +89,9 @@ def text_problems(section, text, final=False):
     if len(points) < MIN_POINTS and length > 160:
         out.append(f'{section}: Write it as short points, each on one fact, separated by " \u25cf ".')
     if length < MIN_TEXT and not final:
-        out.append(f'{section}: Only {length} characters: aim for 550 to 900. Add more from the material (for the art form, well-established '
-                   'general knowledge, listed in to_check). Only if there is truly nothing more, call again with short_text_is_final = true.')
+        out.append(f'{section}: Only {length} characters: aim for 550 to 900. ' + (
+            'Add more from the material. Only if there is truly nothing more, call again with short_text_is_final = true.' if can_be_final else
+            'This section is about the art form: add well-established general knowledge, and list it in to_check.'))
     return out
 
 

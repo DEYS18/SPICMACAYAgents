@@ -44,6 +44,9 @@ class OutputFirstTests(SkillTestCase):
     def test_the_default_conversation_is_unchanged(self):
         self.assertIsNone(self.plan())
         self.assertNotIn(BLOCK, self.prompt())
+        self.assertIn('STILL NEEDED ONLY ONCE THEY BRING UP A PROGRAM', self.prompt())      # a bio or a bill is no reason to ask about an APR
+        self.assertIn('OUTPUTS WANTED: not said yet', self.prompt())
+        self.run_tool('set_outputs', apr=True)
         self.assertIn('STILL NEEDED BEFORE FILING', self.prompt())
         self.run_tool('set_outputs', apr=True)                    # asking for the APR first is the same as the default
         self.assertIsNone(self.plan())

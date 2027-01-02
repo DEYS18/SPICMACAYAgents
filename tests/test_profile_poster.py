@@ -119,7 +119,7 @@ class ToolTests(unittest.TestCase):
         self.assertIn('Photo saved', r['reply'])
         self.llm.push({'tool_calls': [('make_profile_poster', {'artist_name': 'Dr. Manju Elangbam', 'art_form': 'Manipuri', 'artist_text': LONG_ARTIST,
                                                                 'art_form_text': LONG_FORM, 'to_check': ['Spelling of the guru']})]},
-                      {'content': json.dumps({'head': {'x': .3, 'y': .1, 'w': .4, 'h': .4}})}, {'content': 'Here it is.'})
+                      {'content': json.dumps({'wrong': []})}, {'content': json.dumps({'head': {'x': .3, 'y': .1, 'w': .4, 'h': .4}})}, {'content': 'Here it is.'})
         r = self.c.post('/api/assistant/chat', json={'message': 'make it'}).get_json()
         self.assertEqual([a['type'] for a in r['ui']['artifacts']], ['image', 'pdf'])
         img = self.c.get(r['ui']['artifacts'][0]['url'])
@@ -148,10 +148,34 @@ class ToolTests(unittest.TestCase):
         self.assertIn('knowledgeable reader', r['error'])
         r = self.s.registry.execute('make_profile_poster', dict(args, art_form_text=FORM), c)
         self.assertIn('aim for 550 to 900', r['error'])
-        self.assertTrue(self.s.registry.execute('make_profile_poster', dict(args, art_form_text=FORM, short_text_is_final=True), c)['ok'])
+        # the art form can always be filled, so "nothing more" counts only for the artist, until a first poster is there to shorten
+        short = dict(args, art_form_text=FORM, short_text_is_final=True)
+        self.assertIn('general knowledge', self.s.registry.execute('make_profile_poster', short, c)['error'])
+        self.assertTrue(self.s.registry.execute('make_profile_poster', dict(short, art_form_text=LONG_FORM, artist_text='Plays the sarod'), c)['ok'])
+        self.assertTrue(self.s.registry.execute('make_profile_poster', short, c)['ok'])
         for ok in ('Learnt in the guru-shishya tradition \u25cf Received the Padma Shri in 2013 \u25cf Notes of the raga unfold slowly',
                    'Documented on film by Doordarshan \u25cf Provided training to 200 students \u25cf Before sunrise, the ras begins'):
             self.assertEqual(pp.text_problems('X', ok, True), [])
+
+    def test_wrong_facts_about_the_art_form_are_sent_back_once(self):
+        c, bad = self.ctx(), 'The sarod has a fretted fingerboard'
+        skill.add_photo(c, photo())
+        args = {'artist_name': 'A', 'art_form': 'Sarod', 'artist_text': LONG_ARTIST, 'art_form_text': LONG_FORM + ' \u25cf ' + bad}
+        make = lambda **more: self.s.registry.execute('make_profile_poster', dict(args, **more), c)  # noqa: E731
+        wrong = {'content': json.dumps({'wrong': [{'point': bad, 'why': 'it is fretless'}, {'point': 'not in the text', 'why': 'x'}]})}
+        self.llm.push(wrong)
+        r = make()
+        self.assertFalse(r['ok'])
+        self.assertIn('fretless', r['error'])
+        self.assertNotIn('not in the text', r['error'])
+        self.llm.push(wrong, {'content': json.dumps({'head': None})})        # kept, because the coordinator wants it so: printed, and listed
+        r = make(to_check=['Year'])
+        self.assertEqual((r['ok'], r['to_check']), (True, ['Year', bad + ': it is fretless']))
+        calls = len(self.llm.calls)
+        self.assertTrue(make(artist_text=LONG_ARTIST + ' \u25cf Teaches')['ok'])      # the same text is not paid for twice
+        self.assertEqual(len(self.llm.calls), calls)
+        self.llm.push({'content': 'sorry'})
+        self.assertIn('could not be checked', make(art_form_text=LONG_FORM)['to_check'][0])
 
     def test_no_photo_shows_the_upload_button(self):
         c = self.ctx()

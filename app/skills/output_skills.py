@@ -828,6 +828,7 @@ Use null for anything not clearly readable. Never guess digits."""
 
 
 def vision_json(ctx, image_b64, mime, prompt):
+    """(JSON object, error) from the model that reads pictures; without a picture it answers the prompt alone."""
     client = ctx.s.llm()
     if not client:
         return None, 'The AI service is not configured (OPENAI_API_KEY), so images cannot be read.'
@@ -836,8 +837,8 @@ def vision_json(ctx, image_b64, mime, prompt):
     try:
         res = llm.complete(client, model=model, temperature=0, json_mode=True, api=ctx.setting('assistant.api', 'auto'),
                            effort=ctx.setting('assistant.vision_reasoning_effort', 'medium'),
-                           messages=[{'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,{image_b64}', 'detail': 'high'}},
-                                                                  {'type': 'text', 'text': prompt}]}])
+                           messages=[{'role': 'user', 'content': ([{'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,{image_b64}', 'detail': 'high'}}]
+                                                                  if image_b64 else []) + [{'type': 'text', 'text': prompt}]}])
         try:
             ctx.s.gov.add_usage(model, *llm.usage_numbers(res.usage))
         except Exception:

@@ -71,7 +71,7 @@ class LibraryTests(unittest.TestCase):
         self.assertIn('about manju.txt', before)
         self.llm.push({'tool_calls': [('make_profile_poster', {'artist_name': 'Dr. Manju Elangbam', 'art_form': 'Manipuri', 'artist_text': LONG_ARTIST,
                                                                 'art_form_text': LONG_FORM})]},
-                      {'content': json.dumps({'head': None})}, {'content': 'Here it is.'})
+                      {'content': json.dumps({'wrong': []})}, {'content': json.dumps({'head': None})}, {'content': 'Here it is.'})
         self.c.post('/api/assistant/chat', json={'message': 'make it'})
         after = self.page(self.c)
         self.assertNotIn('Artist not named yet', after)

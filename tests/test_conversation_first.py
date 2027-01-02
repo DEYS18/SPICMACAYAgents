@@ -28,7 +28,7 @@ class ConversationFirstTests(unittest.TestCase):
         self.assertIn('never make it feel like filling in a form', text)
         self.assertIn('Nothing is filed or sent without a yes', text)          # the safety rules stay
         self.assertNotIn('Ask ONE short question per reply', text)
-        self.assertIn('OUTPUTS WANTED: apr', text)                            # a new conversation assumes an APR
+        self.assertIn('OUTPUTS WANTED: not said yet', text)                   # an APR is not assumed before they say what they want
         self.assertNotIn('Baithak', text)
 
     def test_a_personal_welcome(self):

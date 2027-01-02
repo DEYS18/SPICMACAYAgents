@@ -188,7 +188,7 @@ class CapabilitySkill(Skill):
         return {'ok': True, 'capability': it['name'], 'title': it['title'], 'status': STATUSES[it['status']],
                 'inputs': it['inputs'], 'tools_available': [t for t in it['tools'] if t in known],
                 'tools_not_connected': [t for t in it['tools'] if t not in known],
-                'rules': f'Now in your instructions, under CAPABILITY IN USE: {it["title"]}. Follow them.'}
+                'rules': f'Now in your instructions, under CAPABILITY IN USE: {it["title"]}. Follow them now, before you reply: when a file they are about is attached, read it first.'}
 
     @tool('end_capability', 'Leave the capability in use and return to ordinary APR work.', {})
     def end_capability(self, ctx):

@@ -177,8 +177,9 @@ class BillsSkill(Skill):
                'file_id': S, 'amount': {'type': 'number', 'description': 'Rupees, as confirmed by the coordinator'},
                'category': dict(S, description='One of expense_categories'),
                'description': dict(S, description='Optional: what it was for; the bill number, vendor and date are added')}, 'required': ['file_id', 'category']}},
-           'payee_name': dict(S, description='Only when it is not the signed-in coordinator'), 'payee_person_id': S,
-           'payee_type': {'type': 'string', 'enum': ['volunteer', 'artist']}, 'notes': S}, required=('program_id', 'bills'))
+           'payee_name': dict(S, description='Only when it is not the signed-in coordinator. The name alone is enough'),
+           'payee_person_id': dict(S, description='Only if a tool returned it. Never ask the coordinator for it'),
+           'payee_type': {'type': 'string', 'enum': ['volunteer', 'artist'], 'description': 'artist for an artist of the program, else volunteer. Never ask'}, 'notes': S}, required=('program_id', 'bills'))
     def propose_save_bills(self, ctx, program_id, bills, payee_name=None, payee_person_id=None, payee_type=None, notes=None):
         if not ctx.s.event_service:
             return {'ok': False, 'error': 'No database connection.'}

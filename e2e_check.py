@@ -7,7 +7,7 @@ hosts the app, from the project folder, with the same .env:
   python e2e_check.py --posters a.jpg b.jpg    also read real posters with the vision model and build the batch plan
   python e2e_check.py --posters ... --file     also file them into an in-memory COPY of the portal and write the APR PDFs
   python e2e_check.py --voice                  Hindi speech round trip: text to speech to text
-  python e2e_check.py --compare-models gpt-5.6-sol,gpt-5.5   the same short conversation on each model
+  python e2e_check.py --compare-models gpt-5.6-luna,gpt-5.6-sol   the same short conversation on each model
   python e2e_check.py --send-test-email you@spicmacay.com     one real email through your SMTP relay
   python e2e_check.py --url https://spicmacay.in/<sub-path>    which version the live site is actually running
 

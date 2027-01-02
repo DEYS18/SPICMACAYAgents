@@ -189,14 +189,19 @@ class FakeLLM:
     """Replays scripted turns. Each step is {'tool_calls': [(name, args), ...]} or {'content': '...'};
     every request is recorded so tests can check what the model was offered."""
     def __init__(self, script=None):
-        self.script, self.calls = list(script or []), []
+        self.script, self.calls, self.sent = list(script or []), [], []       # sent: Responses requests exactly as they were made
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
         self.responses = SimpleNamespace(create=self._respond)
 
     def _respond(self, **kw):
-        """The Responses API: recorded in the Chat Completions shape, so a test reads `messages` and `tools` whichever model is set."""
-        msgs = [{'role': 'system', 'content': kw['instructions']}] if kw.get('instructions') else []
+        """The Responses API: recorded in the Chat Completions shape, so a test reads `messages` and `tools` whichever model is set.
+        The developer messages (fixed text, capability rules, current state) are read together as the system message."""
+        self.sent.append(kw)
+        ours = [p['text'] for i in kw['input'] if i.get('role') == 'developer' for p in i['content']]
+        msgs = [{'role': 'system', 'content': ''.join(ours)}] if ours else []
         for i in kw['input']:
+            if i.get('role') == 'developer':
+                continue
             if i.get('type') == 'function_call_output':
                 msgs.append({'role': 'tool', 'tool_call_id': i['call_id'], 'content': i['output']})
             elif i.get('type') == 'function_call':
@@ -210,6 +215,8 @@ class FakeLLM:
         chat = {'model': kw['model'], 'messages': msgs}
         if kw.get('tools'):
             chat['tools'] = [{'type': 'function', 'function': {k: t[k] for k in ('name', 'description', 'parameters')}} for t in kw['tools']]
+        if (kw.get('text') or {}).get('format'):
+            chat['response_format'] = kw['text']['format']
         msg = self._create(**chat).choices[0].message
         out = [{'type': 'function_call', 'call_id': c.id, 'name': c.function.name, 'arguments': c.function.arguments} for c in msg.tool_calls or []]
         return SimpleNamespace(output=out, output_text=msg.content or '', usage=None)

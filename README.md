@@ -78,7 +78,7 @@ Everything is in `.env.example` with comments. The important ones:
 |---|---|
 | `SECRET_KEY` | Signs the session cookie. Must be long and random. |
 | `OPENAI_API_KEY` | AI conversation, poster and cheque reading, speech recognition and spoken replies. Without it, the draft can still be filled in by tapping. |
-| `OPENAI_MODEL` | The conversation model (default for Admin > Settings > Assistant); `OPENAI_VISION_MODEL` for posters and cheques. GPT-4o, GPT-5.x and GPT-6 all work; see `docs/MODEL_AND_CONFIG.md`. |
+| `OPENAI_MODEL` | The conversation model (default for Admin > Settings > Assistant); `OPENAI_VISION_MODEL` for posters, bills and cheques (`gpt-5.6-sol` unless set). GPT-4o, GPT-5.x and GPT-6 all work; see `docs/MODEL_AND_CONFIG.md`. |
 | `DB_*` | The portal's MySQL database. |
 | `SMTP_*`, `FROM_EMAIL` | Outgoing email. Without SMTP, emails are saved as files in `instance/outbox`. |
 | `AUTH_MODE` | `open` (as before) or `email_otp`: coordinators sign in with a code emailed to an address in the coordinator directory, and are then recognised on every program. |

@@ -90,7 +90,7 @@ class ModelLayerTests(unittest.TestCase):
         self.assertFalse(llm.use_responses('gpt-5.6-sol', 'chat'))      # an admin choice wins
         os.environ.pop('OPENAI_MODEL', None)
         s, _, _ = build_test_services()
-        self.assertEqual(s.setting('assistant.model'), 'gpt-5.6-sol')
+        self.assertEqual(s.setting('assistant.model'), 'gpt-5.6-luna')
         self.assertEqual(s.setting('assistant.vision_model'), 'gpt-5.6-sol')
 
     def test_classic_assistant_tools_on_gpt56(self):
@@ -114,11 +114,14 @@ class ModelLayerTests(unittest.TestCase):
         os.environ['OPENAI_MODEL'] = 'gpt-5.5'
         try:
             self.assertEqual(s.setting('assistant.model'), 'gpt-5.5')
-            self.assertEqual(s.setting('assistant.vision_model'), 'gpt-5.5')
+            self.assertEqual(s.setting('assistant.vision_model'), 'gpt-5.6-sol')    # a cheaper chat model must not read the cheques
+            os.environ['OPENAI_VISION_MODEL'] = 'gpt-5.6-terra'
+            self.assertEqual(s.setting('assistant.vision_model'), 'gpt-5.6-terra')
             s.gov.set_setting('assistant.model', 'gpt-5.4-mini', 'test')
             self.assertEqual(s.setting('assistant.model'), 'gpt-5.4-mini')   # an admin choice wins
         finally:
             os.environ.pop('OPENAI_MODEL', None)
+            os.environ.pop('OPENAI_VISION_MODEL', None)
 
 
 class OneRowPerDayTests(unittest.TestCase):

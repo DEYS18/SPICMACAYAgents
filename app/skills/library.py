@@ -136,8 +136,8 @@ def enabled(services, name):
     return bool(services.setting(f'capabilities.{name}.enabled', True))
 
 
-def prompt_block(services, state, registry=None):
-    """The index of capabilities, and the full rules of the one in use. Added to the end of the system prompt."""
+def index_text(services):
+    """The index of capabilities: the same in every call, so it belongs to the fixed part of the prompt."""
     lib = getattr(services, 'library', None)
     if not lib:
         return ''
@@ -148,17 +148,24 @@ def prompt_block(services, state, registry=None):
              'work, then follow its rules. If none matches, carry on as usual. One capability is in use at a time; call '
              'use_capability again when the coordinator moves to a different kind of work.']
     lines += [f"- {it['name']}: {it['when']}" + ('' if it['status'] == 'ready' else f" ({STATUSES[it['status']]})") for it in items]
-    active = lib.get(getattr(state, 'capability', None))
-    if active and enabled(services, active['name']):
-        known = _known_tools(services, registry)
-        missing = [t for t in active['tools'] if t not in known]
-        lines += ['', f"CAPABILITY IN USE: {active['title']} ({active['name']})",
-                  "Look at the coordinator's latest message first. If it asks for a different kind of work, call use_capability for that kind "
-                  '(or end_capability for anything not on the list) BEFORE anything else, and ignore the rules below. If it is the same work, '
-                  'follow them exactly, the format included.', active['body'][:BODY_CAP]]
-        if missing:
-            lines.append(f"Tools this capability names that are NOT available here: {', '.join(missing)}. Do not call them or claim "
-                         f"their result; follow the capability's \"until ... is connected\" rule and say plainly what cannot be made yet.")
+    return '\n'.join(lines)
+
+
+def active_text(services, state, registry=None):
+    """The full rules of the capability in use, or ''."""
+    lib = getattr(services, 'library', None)
+    active = lib.get(getattr(state, 'capability', None)) if lib else None
+    if not active or not enabled(services, active['name']):
+        return ''
+    known = _known_tools(services, registry)
+    missing = [t for t in active['tools'] if t not in known]
+    lines = ['', '', f"CAPABILITY IN USE: {active['title']} ({active['name']})",
+             "Look at the coordinator's latest message first. If it asks for a different kind of work, call use_capability for that kind "
+             '(or end_capability for anything not on the list) BEFORE anything else, and ignore the rules below. If it is the same work, '
+             'follow them exactly, the format included.', active['body'][:BODY_CAP]]
+    if missing:
+        lines.append(f"Tools this capability names that are NOT available here: {', '.join(missing)}. Do not call them or claim "
+                     f"their result; follow the capability's \"until ... is connected\" rule and say plainly what cannot be made yet.")
     return '\n'.join(lines)
 
 
@@ -166,8 +173,8 @@ class CapabilitySkill(Skill):
     key, title, core = 'capabilities', 'Capabilities', True
     description = 'Chooses the right set of house rules for the kind of work asked for (posters, bios, forms, reports, letters...).'
 
-    @tool('use_capability', 'Switch to a capability from the CAPABILITIES list before doing that kind of work. Returns its rules, '
-          'the inputs it needs and which of its tools are available here.', {'name': S}, required=('name',))
+    @tool('use_capability', 'Switch to a capability from the CAPABILITIES list before doing that kind of work. Puts its rules '
+          'into your instructions and returns the inputs it needs and which of its tools are available here.', {'name': S}, required=('name',))
     def use_capability(self, ctx, name):
         lib = getattr(ctx.s, 'library', None)
         it = lib.get(name) if lib else None
@@ -180,7 +187,8 @@ class CapabilitySkill(Skill):
         known = _known_tools(ctx)
         return {'ok': True, 'capability': it['name'], 'title': it['title'], 'status': STATUSES[it['status']],
                 'inputs': it['inputs'], 'tools_available': [t for t in it['tools'] if t in known],
-                'tools_not_connected': [t for t in it['tools'] if t not in known], 'rules': it['body'][:BODY_CAP]}
+                'tools_not_connected': [t for t in it['tools'] if t not in known],
+                'rules': f'Now in your instructions, under CAPABILITY IN USE: {it["title"]}. Follow them.'}
 
     @tool('end_capability', 'Leave the capability in use and return to ordinary APR work.', {})
     def end_capability(self, ctx):

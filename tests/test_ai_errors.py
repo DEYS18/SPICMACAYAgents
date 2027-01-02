@@ -27,6 +27,7 @@ class Failing:
     def __init__(self, exc):
         self.exc = exc
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.fail))
+        self.responses = SimpleNamespace(create=self.fail)
         self.models = SimpleNamespace(retrieve=self.fail)
 
     def fail(self, *a, **k):

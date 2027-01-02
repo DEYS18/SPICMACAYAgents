@@ -128,7 +128,7 @@ def ai_check():
     s = svc()
     if not s.llm_factory:
         return jsonify({'ok': False, 'message': 'OPENAI_API_KEY is not set on the server.'})
-    model = s.setting('assistant.model', 'gpt-5.6-sol')
+    model = s.setting('assistant.model', 'gpt-5.6-luna')
     try:
         s.llm_factory().models.retrieve(model)
     except Exception as e:

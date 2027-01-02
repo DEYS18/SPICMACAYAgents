@@ -14,10 +14,11 @@ from app.skills.base import SkillContext
 logger = logging.getLogger(__name__)
 
 
-def window(history, limit=40):
-    """Recent history for the model, always starting at a user turn so every tool call
-    stays paired with its result."""
-    start = max(0, len(history) - limit)
+def window(history, limit=40, step=20):
+    """Recent history for the model (`limit` messages, up to `step` more), always starting at a user turn so every tool call
+    stays paired with its result. The start moves `step` messages at a time: moving it with every message would change the
+    beginning of the conversation each time, and OpenAI then charges the full price for all of it again."""
+    start = max(0, len(history) - limit) // step * step
     idx = next((i for i in range(start, len(history)) if history[i].get('role') == 'user'), None)
     if idx is None:
         idx = next((i for i in range(len(history) - 1, -1, -1) if history[i].get('role') == 'user'), len(history))
@@ -57,7 +58,7 @@ class Orchestrator:
             state.history.append({'role': 'assistant', 'content': reply})
             return self.result(state, ctx, reply)
         tools = self.registry.tool_specs(self.s)
-        model = self.s.setting('assistant.model', 'gpt-5.6-sol')
+        model = self.s.setting('assistant.model', 'gpt-5.6-luna')
         api = self.s.setting('assistant.api', 'auto')
         effort = self.s.setting('assistant.reasoning_effort', 'low')
         temperature = float(self.s.setting('assistant.temperature', 0.3))
@@ -66,10 +67,10 @@ class Orchestrator:
         user_key = hashlib.sha256(((actor or {}).get('email') or state.id).encode()).hexdigest()[:32]
         turn_start, extra, reply = len(state.history), [], None
         for _ in range(rounds):
-            system = prompts.system_prompt(self.s, state, self.registry)
+            system, task, live = prompts.prompt_parts(self.s, state, self.registry)
             messages = window(state.history[:turn_start] if responses else state.history)
             try:
-                res = llm.complete(client, model=model, system=system, messages=messages, tools=tools, temperature=temperature,
+                res = llm.complete(client, model=model, system=system, task=task, live=live, messages=messages, tools=tools, temperature=temperature,
                                    effort=effort, user_key=user_key, api=api, extra_items=extra if responses else None)
             except Exception as e:
                 kind, msg = llm.describe_ai_error(e)

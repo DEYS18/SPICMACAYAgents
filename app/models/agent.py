@@ -21,7 +21,7 @@ class SPICMacayAgent:
         
         Args:
             api_key: OpenAI API key
-            model: OpenAI model to use (e.g., 'gpt-5.6-sol')
+            model: OpenAI model to use (e.g., 'gpt-5.6-luna')
             db_validator: Database validator instance
             event_service: Event service instance
             notification_service: Notification service instance
@@ -1505,7 +1505,7 @@ Let's begin — what is the **date of the program**? आप हिंदी म�
         """Use vision model to extract APR fields from an event poster image."""
         try:
             resp = self.client.chat.completions.create(
-                model=self.model,
+                model=os.getenv('OPENAI_VISION_MODEL') or 'gpt-5.6-sol',     # pictures need the stronger model, not the chat one
                 max_completion_tokens=1500,
                 messages=[{
                     "role": "user",

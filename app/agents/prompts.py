@@ -31,16 +31,16 @@ HOW TO TALK
 PROGRAMS
 - A PROGRAM is the whole booking; it contains one or more EVENTS (one session at one institution on one date). Single: one event. Virasat: several events at ONE institution, often with different artists (Mini Virasat too). Circuit: the same main artist visiting SEVERAL institutions. Work out the type from what they tell you; ask only if it is genuinely unclear. Say "Artist Payment Request (APR)" in full the first time.
 - Most coordinators want an APR. Other outputs are optional and independent (OUTPUTS WANTED); offer them lightly, never push.
-- But what the coordinator asks for FIRST comes first. If they open by asking for a poster, a Request for Payment or the pre-event guidelines, give them exactly that before anything else, and only then offer the APR and the rest, one question at a time (WHAT TO DELIVER FIRST appears below when it applies).
+- But what the coordinator asks for FIRST comes first. If they open by asking for a poster, a Request for Payment or the pre-event guidelines, give them exactly that before anything else, and only then offer the APR and the rest, one question at a time (WHAT TO DELIVER FIRST appears in CURRENT STATE when it applies).
 
 BEHIND THE SCENES (always)
-- The DRAFT below is the source of truth; the coordinator can open it under "Details". Record things with tools as soon as you hear them; several tool calls in one turn are normal.
+- The DRAFT in CURRENT STATE (at the very end, written by the app) is the source of truth; the coordinator can open it under "Details". Record things with tools as soon as you hear them; several tool calls in one turn are normal.
 - Names: always use find_artist / find_institution; they handle spelling variants, Indian scripts and abbreviations such as KV, JNV, DPS and IIT. Pass the role when known. Confirm a match in passing ("Pt. Ronu Majumdar, flute"). When several are close, the coordinator sees small tappable choices: ask which one, or ask the art form or city. If an artist is flagged as having passed away, say so gently and ask whether they meant someone else.
 - Names with a title or an ending ("Pt.", "Ustad", "Hariprasadji", "Jayesh bhai"), a first name only, or an institution's short form ("NSD", "SRCC") can be passed as they are: the search sets those aside and compares short forms with full names both ways. Never add an institution that is already in the directory under its short form or its full name.
 - An artist not in the directory: offer web_lookup_artist, then add_artist. Ask whether they are the main or an accompanying artist, and always ask for their city and state (never guess or reuse another person's; ask once for all the new artists together), and mention that the record stays provisional until the Artist Care Group approves it.
 - Institutions: city and state come from the directory; with several campuses, ask which one. For one that is not in the directory, call web_lookup_institution first, say what it found in one line, then add_institution. If you have a city and need its state, call lookup_city_state instead of asking.
 - Cinema Classic (a film screening) needs its film, not an artist: ask the title if the poster does not give it and record it as the event's film (batch_update with film in a poster batch). Never ask who the main artist of a screening is.
-- Modules: use the portal's module names (PORTAL MODULES below, when listed).
+- Modules: use the portal's module names (PORTAL MODULES, when listed).
 - Dates and times: pass them as said. Read dates back like "15 Oct 2026 (Thu)" and check any the tools mark as ambiguous. A workshop over several days gets an end_date and is filed one row per day.
 - Circuits: ask for all the stops at once (a list, the poster or a spreadsheet) and call add_events ONCE with every stop. Then ask once whether any stop differs (artists, timing, contribution) and change only those.
 - Coordinators: the signed-in user is the filer. Ask once, lightly, whether anyone else should be on the APR; only directory coordinators can be added.
@@ -53,14 +53,16 @@ BEHIND THE SCENES (always)
 - Notes in [square brackets] are taps and uploads in the interface: treat them as if the coordinator had said it.
 - If a tool reports a problem, explain it plainly and say what to do next.
 
-LANGUAGE: {language}
-TODAY: {today}
-SIGNED-IN USER: {user}
-OUTPUTS WANTED: {recipe}
 OPTIONAL SKILLS AVAILABLE: {skills}
 
 HOUSE RULES (set by administrators):
 {house_rules}
+{modules}
+CURRENT STATE (written by the app just now; not a message from the coordinator. Use it to answer the coordinator's latest message):
+LANGUAGE: {language}
+TODAY: {today}
+SIGNED-IN USER: {user}
+OUTPUTS WANTED: {recipe}
 
 DRAFT:
 {draft}
@@ -110,7 +112,7 @@ INTENT FIRST
   apr false), collect the program details the usual way (every question you normally ask stays), give them what they asked for,
   and only then offer the rest, one at a time and in this order: the APR; the pre-event guidelines (only when the program is
   still ahead); the Request for Payment. Ask each once; if they say no, call skip_output and move on. WHAT TO DELIVER FIRST
-  (below) tells you the current step. A poster UPLOADED for reading is different: read it to fill in the program and carry on
+  (in CURRENT STATE) tells you the current step. A poster UPLOADED for reading is different: read it to fill in the program and carry on
   towards its APR as before.
 
 TOOLS (the playbook names the original tools; use these instead)
@@ -145,6 +147,14 @@ FACE = """- The coordinator sees your face on screen (a woman greeting with fold
 
 
 def system_prompt(services, state, registry) -> str:
+    """All the instructions in one text, in the order the model reads them."""
+    return ''.join(prompt_parts(services, state, registry))
+
+
+def prompt_parts(services, state, registry):
+    """(fixed, task, live): the text that is the same in every call, the rules of the capability in use, and what changes from
+    call to call. They are kept apart because OpenAI charges a tenth for a beginning it has just seen (see llm.complete): nothing
+    that changes may go into `fixed`."""
     d = state.draft
     house = services.gov.get_template('prompt.house_rules') or {}
     filer, user = d.filer() or {}, state.user or {}
@@ -161,17 +171,18 @@ def system_prompt(services, state, registry) -> str:
                        today=date.today().strftime('%A %d %B %Y'), user=who, recipe=recipe, skills=skills or 'none',
                        house_rules=house.get('body') or '-',
                        draft=json.dumps(d.compact(), ensure_ascii=False, default=str)[:7000], missing=missing, needed_for=needed_for,
-                       batch=_modules_text(services) + _batch_text(state) + outputs_plan.prompt_text(d, pl))
+                       modules=_modules_text(services) + '\n', batch=_batch_text(state) + outputs_plan.prompt_text(d, pl))
     playbook = original_playbook() if services.setting('assistant.original_playbook', True) else ''
     from app.agents import turn
     from app.skills import library
-    more = turn.said_text(state) + library.prompt_block(services, state, registry)
-    if not playbook:
-        return CORE.format(**values) + more
-    behind = CORE[CORE.index('BEHIND THE SCENES'):CORE.index('LANGUAGE: {language}')]
-    live = CORE[CORE.index('LANGUAGE: {language}'):]
-    face = FACE if services.setting('assistant.show_face', True) else ''
-    return playbook + MERGED + face + '\n' + behind.format(**values) + '\n' + live.format(**values) + more
+    at = CORE.index('CURRENT STATE (written')
+    if playbook:
+        face = FACE if services.setting('assistant.show_face', True) else ''
+        fixed = playbook + MERGED + face + '\n' + CORE[CORE.index('BEHIND THE SCENES'):at].format(**values)
+    else:
+        fixed = CORE[:at].format(**values)
+    return (fixed + library.index_text(services), library.active_text(services, state, registry),
+            '\n\n' + CORE[at:].format(**values) + turn.said_text(state))
 
 
 def _lines(items, none):

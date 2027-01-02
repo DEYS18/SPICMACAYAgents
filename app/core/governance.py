@@ -83,10 +83,10 @@ SETTINGS_SCHEMA = [
     ('Emails', 'email.require_button_confirmation', 'Emails can only be sent by tapping Send (not by a typed or spoken yes)', 'bool', False, ''),
     ('Emails', 'email.dry_run', "Dry run: prepare and log emails but don't send them", 'bool', False, 'Saved copies appear in instance/outbox.'),
     # Assistant
-    ('Assistant', 'assistant.model', 'AI model for the conversation', 'str', 'gpt-5.6-sol', 'Defaults to OPENAI_MODEL from the server environment.'),
+    ('Assistant', 'assistant.model', 'AI model for the conversation', 'str', 'gpt-5.6-luna', 'Defaults to OPENAI_MODEL from the server environment.'),
     ('Assistant', 'assistant.reasoning_effort', 'Reasoning effort for the conversation (GPT-5 and later)', 'select', 'low',
      'Lower is faster and cheaper. "auto" uses the model default (medium for GPT-5.5).', ['auto', 'none', 'low', 'medium', 'high']),
-    ('Assistant', 'assistant.vision_model', 'Model for reading posters and cheques', 'str', 'gpt-5.6-sol', 'Defaults to OPENAI_VISION_MODEL, else OPENAI_MODEL.'),
+    ('Assistant', 'assistant.vision_model', 'Model for reading posters, bills and cheques', 'str', 'gpt-5.6-sol', 'Defaults to OPENAI_VISION_MODEL. It does not follow the conversation model: pictures need the stronger one.'),
     ('Assistant', 'assistant.vision_reasoning_effort', 'Reasoning effort for reading posters and cheques', 'select', 'medium',
      'Accuracy matters most here.', ['auto', 'none', 'low', 'medium', 'high']),
     ('Assistant', 'assistant.api', 'OpenAI API', 'select', 'auto',
@@ -118,7 +118,7 @@ def schema_dicts():
 
 _DEFAULTS = {r[1]: r[4] for r in SETTINGS_SCHEMA}
 # Server environment variables that act as defaults until an administrator saves a value
-_ENV_DEFAULTS = {'org.portal_url': ('OLD_PORTAL_URL',), 'assistant.model': ('OPENAI_MODEL',), 'assistant.vision_model': ('OPENAI_VISION_MODEL', 'OPENAI_MODEL'),
+_ENV_DEFAULTS = {'org.portal_url': ('OLD_PORTAL_URL',), 'assistant.model': ('OPENAI_MODEL',), 'assistant.vision_model': ('OPENAI_VISION_MODEL',),
                  'voice.stt_model': ('OPENAI_STT_MODEL',), 'voice.tts_model': ('OPENAI_TTS_MODEL',)}
 
 

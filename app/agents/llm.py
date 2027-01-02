@@ -19,6 +19,7 @@ REASONING_PREFIXES = ('gpt-5', 'gpt-6', 'o1', 'o3', 'o4')
 RESPONSES_PREFIXES = ('gpt-5.6', 'gpt-6')
 OPTIONAL = ('temperature', 'top_p', 'reasoning_effort', 'reasoning', 'safety_identifier', 'response_format', 'text',
             'include', 'store', 'parallel_tool_calls', 'max_tokens', 'tool_choice')
+CACHE_MARK = 'prompt_cache_breakpoint'
 _unsupported, _lock = {}, threading.Lock()
 
 
@@ -32,9 +33,25 @@ def use_responses(model, api='auto'):
     return (model or '').strip().lower().startswith(RESPONSES_PREFIXES)
 
 
+def _marked(kwargs):
+    """The parts of the request that carry a cache mark."""
+    return [p for i in kwargs.get('input') or [] if isinstance(i, dict) and isinstance(i.get('content'), list)
+            for p in i['content'] if isinstance(p, dict) and CACHE_MARK in p]
+
+
+def _drop(kwargs, name):
+    if name == CACHE_MARK:
+        for part in _marked(kwargs):
+            part.pop(CACHE_MARK)
+    else:
+        kwargs.pop(name, None)
+
+
 def _offending(err, kwargs):
     msg = str(err)
     low = msg.lower()
+    if CACHE_MARK in low and _marked(kwargs):
+        return CACHE_MARK
     for name in re.findall(r"['\"`]([a-z_][a-z0-9_.]*)['\"`]", low):
         base = name.split('.')[0]
         if base in kwargs and base in OPTIONAL:
@@ -49,7 +66,7 @@ def _offending(err, kwargs):
 def call_with_fallback(fn, model, kwargs, attempts=4):
     with _lock:
         for p in _unsupported.get(model, ()):
-            kwargs.pop(p, None)
+            _drop(kwargs, p)
     for _ in range(attempts):
         try:
             return fn(**kwargs)
@@ -61,7 +78,7 @@ def call_with_fallback(fn, model, kwargs, attempts=4):
             if p == 'max_tokens':
                 kwargs['max_completion_tokens'] = kwargs.pop('max_tokens')
             else:
-                kwargs.pop(p, None)
+                _drop(kwargs, p)
             with _lock:
                 _unsupported.setdefault(model, set()).add(p)
     return fn(**kwargs)
@@ -128,13 +145,21 @@ def _dump(item):
 
 
 def complete(client, *, model, messages, system=None, tools=None, temperature=0.3, effort='low', json_mode=False,
-             user_key=None, api='auto', extra_items=None):
-    """One model call, whichever API and model family. `tools` use the Chat Completions shape."""
+             user_key=None, api='auto', extra_items=None, task=None, live=None):
+    """One model call, whichever API and model family. `tools` use the Chat Completions shape.
+
+    OpenAI charges a tenth for the part of a request that starts exactly like an earlier one, so the order matters: the tools,
+    `system` (the same text for everybody), `task` (the rules of the capability in use), the conversation, and last `live` (the
+    draft and everything else that changes from one call to the next)."""
     reasoning = is_reasoning(model)
     if use_responses(model, api):
-        kwargs = {'model': model, 'input': to_response_items(messages) + list(extra_items or []), 'store': False}
-        if system:
-            kwargs['instructions'] = system
+        # GPT-5.6 and later reuse a beginning only up to a mark or the end of a message, and `instructions` cannot carry a mark:
+        # the fixed text therefore travels as the first developer message, marked at its end.
+        dev = (lambda text, mark=False: {'role': 'developer', 'content': [
+            dict({'type': 'input_text', 'text': text}, **({CACHE_MARK: {'mode': 'explicit'}} if mark else {}))]})
+        kwargs = {'model': model, 'store': False, 'input':
+                  ([dev(system, use_responses(model))] if system else []) + ([dev(task)] if task else [])
+                  + to_response_items(messages) + list(extra_items or []) + ([dev(live)] if live else [])}
         if tools:
             kwargs['tools'] = [{'type': 'function', 'name': t['function']['name'], 'description': t['function'].get('description', ''),
                                 'parameters': t['function']['parameters']} for t in tools]
@@ -155,7 +180,8 @@ def complete(client, *, model, messages, system=None, tools=None, temperature=0.
         text = getattr(resp, 'output_text', None) or ''.join(
             c.get('text', '') for i in items if i.get('type') == 'message' for c in (i.get('content') or []) if isinstance(c, dict))
         return Result(text, calls, getattr(resp, 'usage', None), resp, items)
-    kwargs = {'model': model, 'messages': ([{'role': 'system', 'content': system}] if system else []) + list(messages)}
+    say = (lambda text: [{'role': 'system', 'content': text}] if text else [])
+    kwargs = {'model': model, 'messages': say(system) + say(task) + list(messages) + say(live)}
     if tools:
         kwargs.update(tools=tools, tool_choice='auto')
     if reasoning and effort and effort != 'auto':

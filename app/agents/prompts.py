@@ -163,12 +163,15 @@ def system_prompt(services, state, registry) -> str:
                        draft=json.dumps(d.compact(), ensure_ascii=False, default=str)[:7000], missing=missing, needed_for=needed_for,
                        batch=_modules_text(services) + _batch_text(state) + outputs_plan.prompt_text(d, pl))
     playbook = original_playbook() if services.setting('assistant.original_playbook', True) else ''
+    from app.agents import turn
+    from app.skills import library
+    more = turn.said_text(state) + library.prompt_block(services, state, registry)
     if not playbook:
-        return CORE.format(**values)
+        return CORE.format(**values) + more
     behind = CORE[CORE.index('BEHIND THE SCENES'):CORE.index('LANGUAGE: {language}')]
     live = CORE[CORE.index('LANGUAGE: {language}'):]
     face = FACE if services.setting('assistant.show_face', True) else ''
-    return playbook + MERGED + face + '\n' + behind.format(**values) + '\n' + live.format(**values)
+    return playbook + MERGED + face + '\n' + behind.format(**values) + '\n' + live.format(**values) + more
 
 
 def _lines(items, none):

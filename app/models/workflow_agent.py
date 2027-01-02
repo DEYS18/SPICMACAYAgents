@@ -35,7 +35,7 @@ class WorkflowAgent:
             knowledge_base: SPIC MACAY knowledge base
         """
         self.client = OpenAI(api_key=api_key)
-        self.model = os.getenv("OPENAI_MODEL", "gpt-4o")
+        self.model = os.getenv("OPENAI_MODEL", "gpt-5.6-sol")
         self.knowledge_base = knowledge_base or self._load_default_knowledge()
         self.conversation_history = []
         logger.info(f"OpenAI Workflow Agent initialized with model: {self.model}")

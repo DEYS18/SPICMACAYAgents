@@ -701,14 +701,17 @@ class EventService:
             """
             params = []
             
-            if filters.get('search'):
+            # every word, each in any of these: "Sunayana IIT Delhi" is an artist and a place; a number is a program or APR number
+            for word in str(filters.get('search') or '').replace(',', ' ').split():
                 query += """ AND (
-                    e.title LIKE %s OR 
-                    a.name LIKE %s OR 
-                    i.institution_name LIKE %s
+                    e.title LIKE %s OR
+                    a.name LIKE %s OR
+                    i.institution_name LIKE %s OR
+                    e.city LIKE %s OR
+                    CAST(e.id AS CHAR) = %s OR
+                    CAST(apr.request_id AS CHAR) = %s
                 )"""
-                search_pattern = f"%{filters['search']}%"
-                params.extend([search_pattern] * 3)
+                params.extend([f'%{word}%'] * 4 + [word.lstrip('#')] * 2)
             
             if filters.get('status'):
                 query += " AND e.event_status = %s"

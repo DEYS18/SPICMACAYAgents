@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">{{ asset_guard }}
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#A3161E">
+<title>Library | Supatra - Assistant</title>
+<link rel="icon" href="{{ url_for('static', filename='img/spicmacay-logo.svg') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/assistant.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/library.css') }}">
+</head>
+<body class="library">
+{% macro tile(it) %}
+  {% set src = url_for('static', filename=it.static) if it.static else url_for('library.library_file', item_id=it.id) %}
+  <li class="tile">
+    <a class="thumb{{ '' if it.picture else ' doc' }}" href="{{ src }}" target="_blank" rel="noopener">
+      {% if it.picture %}<img src="{{ src }}" alt="{{ it.label }}{{ ' of ' + it.artist_name if it.artist_name else '' }}" loading="lazy">{% else %}<span aria-hidden="true">{{ (it.file.rsplit('.', 1)[-1])|upper }}</span><span class="sr">{{ it.label }}</span>{% endif %}
+    </a>
+    <p class="tile-title">{% if it.kind == 'bill' and it.detail.amount %}{{ rupees(it.detail.amount) }}{% else %}{{ it.label }}{% endif %}</p>
+    {% if it.kind == 'bill' and (it.detail.description or it.detail.vendor) %}<p class="tile-note">{{ it.detail.description or it.detail.vendor }}</p>
+    {% elif it.kind == 'cheque' %}<p class="tile-note">{{ it.artist_name or 'Not linked to anyone' }}</p>
+    {% elif it.kind == 'bio' and it.name %}<p class="tile-note">{{ it.name }}</p>{% endif %}
+    {% if it.when %}<p class="tile-note">{{ it.when }}{% if it.added_by %}, {{ it.added_by }}{% endif %}</p>{% endif %}
+    {% if it.pdf %}<p class="tile-note"><a href="{{ url_for('library.library_file', item_id=it.id, pdf=1) }}" target="_blank" rel="noopener">Print PDF</a></p>{% endif %}
+  </li>
+{% endmacro %}
+<header class="lib-top">
+  <a class="portal-link" href="{{ app_root() }}assistant"><span aria-hidden="true">&larr;</span> Supatra</a>
+  <h1>Library</h1>
+</header>
+<main class="lib">
+  <nav class="lib-tabs" aria-label="Sections">
+    {% for key, label in tabs %}<a href="{{ url_for('library.library_page', tab=key) }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+  </nav>
+  <form class="lib-search" method="get" role="search">
+    <input type="hidden" name="tab" value="{{ tab }}">
+    <input type="search" name="q" value="{{ q }}" aria-label="Search" placeholder="{{ {'artists': 'Artist', 'posters': 'Artist, institution or city', 'finance': 'Program, vendor, voucher or artist'}[tab] }}">
+    <button class="btn primary" type="submit">Search</button>
+  </form>
+  {% if tab == 'finance' %}
+  <p class="lib-note">Private: only signed-in coordinators and administrators can open these.{% if not signed_in and not is_admin %} You are not signed in, so you see only what you added in this browser.{% endif %}</p>
+  {% endif %}
+
+  {% if tab == 'artists' %}
+    {% for g in groups %}
+    <section class="lib-group"><h2>{{ g.name or 'Artist not named yet' }}</h2>
+      <ul class="tiles">{% for it in g['items'] %}{{ tile(it) }}{% endfor %}</ul>
+      {% if not g.name %}<div class="lib-name">{% for it in g['items'] %}
+        <form method="post" action="{{ url_for('library.library_name_artist', item_id=it.id) }}"><label>{{ it.label }} of {{ it.when }}{{ ' (' + it.name + ')' if it.name else '' }}
+          <input name="artist" maxlength="120" required placeholder="Artist's name"></label><button class="btn ghost small" type="submit">Save</button></form>{% endfor %}</div>{% endif %}
+    </section>
+    {% else %}<p class="lib-empty">{{ 'Nothing matches this search.' if q else "No photos, bio-data or profile posters yet. Add them in the assistant with the + button." }}</p>{% endfor %}
+
+  {% elif tab == 'posters' %}
+    <ul class="tiles wide">
+    {% for g in groups %}
+      <li class="tile"><a class="thumb" href="{{ url_for('static', filename=g.pictures[0].static) }}" target="_blank" rel="noopener"><img src="{{ url_for('static', filename=g.pictures[0].static) }}" alt="{{ g.pictures[0].label }} of {{ g.title }}" loading="lazy"></a>
+        <p class="tile-title">{{ g.title }}</p>
+        {% if g.artist %}<p class="tile-note">{{ g.artist }}</p>{% endif %}
+        {% for s in g.stops[:3] %}<p class="tile-note">{{ s }}</p>{% endfor %}
+        {% if g.stops|length > 3 %}<p class="tile-note">and {{ g.stops|length - 3 }} more</p>{% endif %}
+        {% if g.apr %}<p class="tile-note">APR {{ g.apr }}</p>{% endif %}
+        {% if g.pictures|length > 1 %}<p class="tile-note">More: {% for p in g.pictures[1:] %}<a href="{{ url_for('static', filename=p.static) }}" target="_blank" rel="noopener">{{ p.label }} {{ loop.index + 1 }}</a>{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+      </li>
+    {% endfor %}
+    </ul>
+    {% if not groups %}<p class="lib-empty">{{ 'Nothing matches this search.' if q else 'No program has a poster yet. A poster is kept with its program when the APR is filed.' }}</p>{% endif %}
+
+  {% else %}
+    <h2 class="lib-part">Bills</h2>
+    {% for g in groups %}
+    <section class="lib-group"><h3>{{ g.program if g.voucher else 'Not saved on a program yet' }}</h3>
+      {% if g.voucher %}<p class="lib-sub">Expense voucher {{ g.voucher }}{{ ', to be reimbursed: ' + g.reimburse if g.reimburse else '' }}</p>{% endif %}
+      <ul class="tiles">{% for it in g['items'] %}{{ tile(it) }}{% endfor %}</ul></section>
+    {% else %}<p class="lib-empty">{{ 'Nothing matches this search.' if q else 'No bills yet. Add them in the assistant with + and "Bills for an APR".' }}</p>{% endfor %}
+    <h2 class="lib-part">Cancelled cheques</h2>
+    {% if cheques %}<ul class="tiles">{% for it in cheques %}{{ tile(it) }}{% endfor %}</ul>
+    {% else %}<p class="lib-empty">{{ 'Nothing matches this search.' if q else 'No cancelled cheques yet.' }}</p>{% endif %}
+  {% endif %}
+</main>
+</body>
+</html>

@@ -28,20 +28,22 @@ OpenAI has since released two newer families:
 - **GPT-5.6:** `gpt-5.6-sol`, plus the cheaper `-terra` and `-luna`.
 - **GPT-6:** Astra, 6.1 Sol and Luna.
 
-Their documentation says GPT-6 Astra and GPT-6.1 Sol need the **Responses API** for tool calling, and that GPT-6 Sol and Luna allow tools in Chat Completions only with reasoning effort "none". The app now switches to the Responses API automatically for GPT-6 models (Admin > Settings > Assistant > OpenAI API = auto). That path has been tested here only against a stand-in, so run the comparison below before switching.
+Their documentation says GPT-6 Astra and GPT-6.1 Sol need the **Responses API** for tool calling, and that GPT-6 Sol and Luna allow tools in Chat Completions only with reasoning effort "none". GPT-5.6 behaves the same way with tools. The app switches to the Responses API automatically for GPT-5.6 and GPT-6 models (Admin > Settings > Assistant > OpenAI API = auto).
+
+**Both apps now use `gpt-5.6-sol`** (January 2027). Write the full name: OpenAI also answers to `gpt-5.6`, but its model list does not know that short name, so the key check in the admin console would report it as missing.
 
 ## Recommendation
 
 | Use | Model | Why |
 |---|---|---|
-| Reading posters and cheques | **gpt-5.5**, medium effort (`OPENAI_VISION_MODEL=gpt-5.5`) | Accuracy on dense posters matters most, and these calls are few |
-| The conversation | Try **gpt-5.4-mini** at low effort; keep **gpt-5.5** if it misses steps | Many short tool-calling turns. GPT-5.4 Mini's input price ($0.75 per million) is a fraction of GPT-5.5's ($5) |
+| Reading posters and cheques | **gpt-5.6-sol**, medium effort | Accuracy on dense posters matters most, and these calls are few |
+| The conversation | **gpt-5.6-sol**, low effort | Posters and bills need every step followed; gpt-4o missed steps. To cut cost, compare `gpt-5.6-terra` or `gpt-5.6-luna` first |
 | Speech to text | **gpt-4o-transcribe** for Hindi and regional languages | More accurate than gpt-4o-mini-transcribe for Indian languages, at about twice the price per audio minute |
 | Spoken replies | gpt-4o-mini-tts (unchanged) | |
 
 **Decide with your own data.** Run this on your server:
 
-    python e2e_check.py --compare-models gpt-5.5,gpt-5.4-mini --voice
+    python e2e_check.py --compare-models gpt-5.6-sol,gpt-5.6-terra --voice
 
 It runs the same three-message circuit conversation on each model against a copy of your directory, and reports:
 - seconds taken;
@@ -49,7 +51,7 @@ It runs the same three-message circuit conversation on each model against a copy
 - the tool calls made;
 - the tokens used.
 
-The voice check runs a Hindi sentence with artist names through both speech models. Add `gpt-5.6-terra` or `gpt-5.6-luna` to the comparison if your OpenAI organisation has access to them.
+The voice check runs a Hindi sentence with artist names through both speech models.
 
 **Watching costs.** Admin > Overview now shows calls and input, cached and output tokens per model per day.
 
@@ -66,7 +68,7 @@ The voice check runs a Hindi sentence with artist names through both speech mode
 | `ALLOWED_ORIGINS` | Includes the placeholder `https://yourdomain.com` | List your real origins, or remove it: same-origin needs nothing |
 | `AUTH_MODE`, `ADMIN_PASSWORD`, `ADMIN_EMAILS` | Not set: anyone with the link can use the assistant, and the admin console is locked | `AUTH_MODE=email_otp`, plus one or both admin settings |
 | `SESSION_COOKIE_SECURE` | Not set | `true` once the site runs on HTTPS |
-| `OPENAI_MODEL=gpt-5.5` | Now used by both assistants | Optionally add `OPENAI_VISION_MODEL`, `OPENAI_STT_MODEL` and `OPENAI_TTS_MODEL` |
+| `OPENAI_MODEL=gpt-5.6-sol` | Used by both assistants | Optionally add `OPENAI_VISION_MODEL`, `OPENAI_STT_MODEL` and `OPENAI_TTS_MODEL` |
 | `FLASK_ENV` | Ignored by current Flask | Remove; `DEBUG` controls debug mode |
 
 `e2e_check.py` checks these automatically every time it runs.

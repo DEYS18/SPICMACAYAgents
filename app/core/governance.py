@@ -83,14 +83,14 @@ SETTINGS_SCHEMA = [
     ('Emails', 'email.require_button_confirmation', 'Emails can only be sent by tapping Send (not by a typed or spoken yes)', 'bool', False, ''),
     ('Emails', 'email.dry_run', "Dry run: prepare and log emails but don't send them", 'bool', False, 'Saved copies appear in instance/outbox.'),
     # Assistant
-    ('Assistant', 'assistant.model', 'AI model for the conversation', 'str', 'gpt-4o', 'Defaults to OPENAI_MODEL from the server environment.'),
+    ('Assistant', 'assistant.model', 'AI model for the conversation', 'str', 'gpt-5.6-sol', 'Defaults to OPENAI_MODEL from the server environment.'),
     ('Assistant', 'assistant.reasoning_effort', 'Reasoning effort for the conversation (GPT-5 and later)', 'select', 'low',
      'Lower is faster and cheaper. "auto" uses the model default (medium for GPT-5.5).', ['auto', 'none', 'low', 'medium', 'high']),
-    ('Assistant', 'assistant.vision_model', 'Model for reading posters and cheques', 'str', 'gpt-4o', 'Defaults to OPENAI_VISION_MODEL, else OPENAI_MODEL.'),
+    ('Assistant', 'assistant.vision_model', 'Model for reading posters and cheques', 'str', 'gpt-5.6-sol', 'Defaults to OPENAI_VISION_MODEL, else OPENAI_MODEL.'),
     ('Assistant', 'assistant.vision_reasoning_effort', 'Reasoning effort for reading posters and cheques', 'select', 'medium',
      'Accuracy matters most here.', ['auto', 'none', 'low', 'medium', 'high']),
     ('Assistant', 'assistant.api', 'OpenAI API', 'select', 'auto',
-     'auto uses the Responses API for GPT-6 models (needed for tool calling there) and Chat Completions otherwise.', ['auto', 'chat', 'responses']),
+     'auto uses the Responses API for GPT-5.6 and GPT-6 models (needed for tool calling there) and Chat Completions otherwise.', ['auto', 'chat', 'responses']),
     ('Assistant', 'assistant.temperature', 'Creativity (0 to 1; GPT-4o family only)', 'float', 0.3, 'Reasoning models ignore it.'),
     ('Assistant', 'assistant.max_tool_rounds', 'Steps the assistant may take per message', 'int', 8, ''),
     ('Assistant', 'assistant.show_face', "Show the assistant's face: she greets with folded hands and her lips move while replies are read aloud", 'bool', True,
@@ -169,6 +169,9 @@ CREATE TABLE IF NOT EXISTS directory_flags (id INTEGER PRIMARY KEY AUTOINCREMENT
 CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT, fetched_at REAL);
 CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, user_email TEXT, state TEXT, updated_at REAL);
 CREATE TABLE IF NOT EXISTS login_codes (email TEXT PRIMARY KEY, code_hash TEXT, expires REAL, attempts INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS library_items (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, folder TEXT NOT NULL, file TEXT NOT NULL,
+    pdf TEXT, name TEXT, artist_id TEXT, artist_name TEXT, event_id TEXT, voucher TEXT, detail TEXT, conv_id TEXT, owner TEXT, added_by TEXT,
+    created_at TEXT, UNIQUE (folder, file));
 CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(user_email, updated_at);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);
 """
@@ -414,21 +417,64 @@ class Governance:
                 'user_email=excluded.user_email, state=excluded.state, updated_at=excluded.updated_at',
                 (cid, user_email or '', json.dumps(state, default=str), time.time()))
 
-    def recent_conversations(self, user_email, limit=8):
+    def recent_conversations(self, user_email, limit=30, query=None):
+        """The coordinator's own conversations, newest first: the session list. `query` filters on the title."""
         rows = self._q('SELECT id, state, updated_at FROM conversations WHERE user_email=? ORDER BY updated_at DESC LIMIT ?',
-                       (user_email or '', limit))
-        out = []
+                       (user_email or '', 200 if query else limit))
+        out, q = [], (query or '').strip().lower()
         for r in rows:
             st = json.loads(r['state'])
             d = st.get('draft') or {}
-            out.append({'id': r['id'], 'updated_at': r['updated_at'], 'title': d.get('title') or
-                        ((d.get('main_artist') or {}).get('name')) or 'Untitled program',
+            title = st.get('title') or d.get('title') or ((d.get('main_artist') or {}).get('name')) or st.get('auto_title') \
+                or 'Untitled program'
+            if q and q not in title.lower():
+                continue
+            out.append({'id': r['id'], 'updated_at': r['updated_at'], 'title': title, 'capability': st.get('capability'),
                         'program_type': d.get('program_type'), 'events': len(d.get('events') or []),
                         'apr': (d.get('outputs') or {}).get('apr', {}).get('number')})
-        return out
+        return out[:limit]
+
+    def rename_conversation(self, cid, user_email, title):
+        """True when the conversation is this coordinator's and was renamed."""
+        r = self._q('SELECT state, user_email, updated_at FROM conversations WHERE id=?', (cid,), one=True)
+        if not r or not user_email or (r['user_email'] or '').lower() != user_email.lower():
+            return False
+        st = json.loads(r['state'])
+        st['title'] = (title or '').strip()[:80] or None
+        self._x('UPDATE conversations SET state=? WHERE id=?', (json.dumps(st, default=str), cid))     # the order in the list is kept
+        return True
 
     def purge_conversations(self, older_than_days=21):
         self._x('DELETE FROM conversations WHERE updated_at < ?', (time.time() - older_than_days * 86400,))
+
+    # ── library of uploaded and generated files (app/services/media_library.py) ──
+    def add_library_item(self, *, kind, folder, file, conv_id, owner, added_by, pdf=None, name=None, artist_id=None, artist_name=None, detail=None,
+                         created_at=None):
+        """A file saved again under the same name (an artist's new photo) replaces the earlier entry."""
+        self._x('INSERT INTO library_items(kind, folder, file, pdf, name, artist_id, artist_name, detail, conv_id, owner, added_by, created_at) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(folder, file) DO UPDATE SET artist_name=COALESCE(excluded.artist_name, artist_name), '
+                'name=excluded.name, conv_id=excluded.conv_id, owner=excluded.owner, added_by=excluded.added_by, created_at=excluded.created_at',
+                (kind, folder, file, pdf, (name or '')[:200], str(artist_id) if artist_id else None, artist_name or None,
+                 json.dumps(detail or {}, default=str), conv_id, owner, added_by, created_at or _now()))
+
+    def library_items(self, kinds, limit=600):
+        return self._q(f"SELECT * FROM library_items WHERE kind IN ({','.join('?' * len(kinds))}) ORDER BY created_at DESC, id DESC LIMIT ?",
+                       (*kinds, limit))
+
+    def library_item(self, item_id):
+        return self._q('SELECT * FROM library_items WHERE id=?', (item_id,), one=True)
+
+    def set_library_artist(self, item_id, artist_name):
+        self._x('UPDATE library_items SET artist_name=? WHERE id=?', (artist_name, item_id))
+
+    def name_library_artist(self, conv_id, artist_name, photos):
+        for f in photos:
+            self._x("UPDATE library_items SET artist_name=? WHERE folder='uploads' AND file=? AND conv_id=?", (artist_name, f, conv_id))
+        self._x("UPDATE library_items SET artist_name=? WHERE conv_id=? AND kind='bio' AND artist_name IS NULL", (artist_name, conv_id))
+
+    def update_library_bill(self, file, *, event_id, voucher, detail):
+        self._x("UPDATE library_items SET event_id=?, voucher=?, detail=? WHERE kind='bill' AND file=?",
+                (event_id, voucher, json.dumps(detail, default=str), file))
 
     # ── one-time login codes ─────────────────────────────────────────────────
     @staticmethod

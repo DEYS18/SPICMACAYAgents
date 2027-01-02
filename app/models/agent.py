@@ -21,7 +21,7 @@ class SPICMacayAgent:
         
         Args:
             api_key: OpenAI API key
-            model: OpenAI model to use (e.g., 'gpt-4-1106-preview')
+            model: OpenAI model to use (e.g., 'gpt-5.6-sol')
             db_validator: Database validator instance
             event_service: Event service instance
             notification_service: Notification service instance

@@ -4,8 +4,9 @@ Every call to the OpenAI API goes through here, so the assistant works across mo
 - GPT-4o and GPT-4.1 take `temperature`.
 - GPT-5.x and GPT-6 are reasoning models: they take a reasoning effort, and accept `temperature` /
   `top_p` only when the effort is "none" (OpenAI model guidance, 2026).
-- GPT-6 Astra and GPT-6.1 Sol need the Responses API for tool calling; GPT-5.5 and earlier support
-  tools in Chat Completions. With assistant.api = "auto" the right one is picked from the model name.
+- GPT-5.6 and GPT-6 need the Responses API to think while using tools (Chat Completions answers 400 unless
+  the effort is "none"); GPT-5.5 and earlier support tools in Chat Completions. With assistant.api = "auto"
+  the right one is picked from the model name.
 If a model still rejects an optional parameter, it is dropped, the call retried, and the model
 remembered so the error is not repeated.
 """
@@ -15,6 +16,7 @@ import threading
 
 logger = logging.getLogger(__name__)
 REASONING_PREFIXES = ('gpt-5', 'gpt-6', 'o1', 'o3', 'o4')
+RESPONSES_PREFIXES = ('gpt-5.6', 'gpt-6')
 OPTIONAL = ('temperature', 'top_p', 'reasoning_effort', 'reasoning', 'safety_identifier', 'response_format', 'text',
             'include', 'store', 'parallel_tool_calls', 'max_tokens', 'tool_choice')
 _unsupported, _lock = {}, threading.Lock()
@@ -27,7 +29,7 @@ def is_reasoning(model):
 def use_responses(model, api='auto'):
     if api in ('chat', 'responses'):
         return api == 'responses'
-    return (model or '').strip().lower().startswith('gpt-6')
+    return (model or '').strip().lower().startswith(RESPONSES_PREFIXES)
 
 
 def _offending(err, kwargs):
@@ -228,6 +230,8 @@ def install_compat_shim():
     def create(self, *args, **kwargs):
         model = kwargs.get('model', '')
         if is_reasoning(model):
+            if kwargs.get('tools') and use_responses(model):
+                kwargs['reasoning_effort'] = 'none'      # the only effort these models take with tools on this API
             if kwargs.get('reasoning_effort') != 'none':
                 kwargs.pop('temperature', None)
                 kwargs.pop('top_p', None)

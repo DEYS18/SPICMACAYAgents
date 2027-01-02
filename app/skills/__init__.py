@@ -8,8 +8,12 @@ def build_registry():
                                           OutboxSkill, PaymentsSkill, PostersSkill)
     from app.skills.batch import BatchSkill
     from app.skills.knowledge import KnowledgeSkill
+    from app.skills.library import CapabilitySkill
+    from app.skills.profile_poster import ProfilePosterSkill
+    from app.skills.bills import BillsSkill
     reg = SkillRegistry()
     for cls in (ProgramSkill, EventsSkill, ArtistsSkill, InstitutionsSkill, CoordinatorsSkill, AprSkill, DocumentsSkill,
-                PaymentsSkill, GuidelinesSkill, OutboxSkill, PostersSkill, BankSkill, LookupsSkill, BatchSkill, KnowledgeSkill):
+                PaymentsSkill, GuidelinesSkill, OutboxSkill, PostersSkill, BankSkill, LookupsSkill, BatchSkill, KnowledgeSkill, CapabilitySkill, ProfilePosterSkill,
+                BillsSkill):
         reg.register(cls())
     return reg

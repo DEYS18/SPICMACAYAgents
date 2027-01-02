@@ -162,7 +162,7 @@ def create_app(config=None):
 
     # OpenAI Configuration
     app.config['OPENAI_API_KEY'] = os.getenv('OPENAI_API_KEY', '')
-    app.config['OPENAI_MODEL'] = os.getenv('OPENAI_MODEL', 'gpt-4o')
+    app.config['OPENAI_MODEL'] = os.getenv('OPENAI_MODEL', 'gpt-5.6-sol')
     
     # Validate OpenAI API key
     if not app.config['OPENAI_API_KEY']:

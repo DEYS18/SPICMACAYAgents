@@ -191,6 +191,28 @@ class FakeLLM:
     def __init__(self, script=None):
         self.script, self.calls = list(script or []), []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+        self.responses = SimpleNamespace(create=self._respond)
+
+    def _respond(self, **kw):
+        """The Responses API: recorded in the Chat Completions shape, so a test reads `messages` and `tools` whichever model is set."""
+        msgs = [{'role': 'system', 'content': kw['instructions']}] if kw.get('instructions') else []
+        for i in kw['input']:
+            if i.get('type') == 'function_call_output':
+                msgs.append({'role': 'tool', 'tool_call_id': i['call_id'], 'content': i['output']})
+            elif i.get('type') == 'function_call':
+                msgs.append({'role': 'assistant', 'content': None, 'tool_calls': [
+                    {'id': i['call_id'], 'type': 'function', 'function': {'name': i['name'], 'arguments': i['arguments']}}]})
+            elif 'role' in i:
+                c = i['content']
+                msgs.append({'role': i['role'], 'content': c if isinstance(c, str) else [
+                    {'type': 'image_url', 'image_url': {'url': p['image_url']}} if p['type'] == 'input_image'
+                    else {'type': 'text', 'text': p['text']} if p['type'] == 'input_text' else p for p in c]})
+        chat = {'model': kw['model'], 'messages': msgs}
+        if kw.get('tools'):
+            chat['tools'] = [{'type': 'function', 'function': {k: t[k] for k in ('name', 'description', 'parameters')}} for t in kw['tools']]
+        msg = self._create(**chat).choices[0].message
+        out = [{'type': 'function_call', 'call_id': c.id, 'name': c.function.name, 'arguments': c.function.arguments} for c in msg.tool_calls or []]
+        return SimpleNamespace(output=out, output_text=msg.content or '', usage=None)
 
     def push(self, *steps):
         self.script.extend(steps)

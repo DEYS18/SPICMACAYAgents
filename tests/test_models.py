@@ -83,6 +83,32 @@ class ModelLayerTests(unittest.TestCase):
         self.assertEqual(second['reasoning'], {'effort': 'low'})
         self.assertEqual(sum(u['calls'] for u in s.gov.list_usage()), 2)
 
+    def test_gpt56_thinks_with_tools_only_on_the_responses_api(self):
+        self.assertTrue(llm.use_responses('gpt-5.6-sol'))
+        self.assertTrue(llm.use_responses('gpt-5.6'))
+        self.assertFalse(llm.use_responses('gpt-5.5'))
+        self.assertFalse(llm.use_responses('gpt-5.6-sol', 'chat'))      # an admin choice wins
+        os.environ.pop('OPENAI_MODEL', None)
+        s, _, _ = build_test_services()
+        self.assertEqual(s.setting('assistant.model'), 'gpt-5.6-sol')
+        self.assertEqual(s.setting('assistant.vision_model'), 'gpt-5.6-sol')
+
+    def test_classic_assistant_tools_on_gpt56(self):
+        from openai.resources.chat.completions import Completions
+        real, sent = Completions.create, []
+        Completions.create = lambda self, **kw: sent.append(kw)
+        try:
+            llm.install_compat_shim()
+            Completions.create(None, model='gpt-5.6-sol', messages=[], tools=TOOL, temperature=1)
+            Completions.create(None, model='gpt-5.6-sol', messages=[], temperature=1)
+            Completions.create(None, model='gpt-5.5', messages=[], tools=TOOL, temperature=1)
+        finally:
+            Completions.create = real
+        self.assertEqual(sent[0]['reasoning_effort'], 'none')           # anything else is refused with tools here
+        self.assertNotIn('reasoning_effort', sent[1])
+        self.assertNotIn('temperature', sent[1])
+        self.assertNotIn('reasoning_effort', sent[2])
+
     def test_env_model_is_the_default(self):
         s, _, _ = build_test_services()
         os.environ['OPENAI_MODEL'] = 'gpt-5.5'

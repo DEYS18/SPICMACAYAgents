@@ -4,7 +4,7 @@ import os
 import re
 
 PUBLIC_KINDS = {'apr', 'rfp', 'poster', 'docs', 'preview'}
-PRIVATE_KINDS = {'cheques', 'uploads'}
+PRIVATE_KINDS = {'cheques', 'uploads', 'expense-voucher-receipts'}
 
 
 class OutputStore:

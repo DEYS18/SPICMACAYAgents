@@ -1,0 +1,26 @@
+/* The Library page (colours, type and buttons come from assistant.css) */
+body.library { height: auto; min-height: 100%; }
+.lib-top { display: flex; align-items: center; gap: 14px; padding: 14px 18px 12px; border-bottom: 1px solid var(--line); }
+.lib-top h1 { margin: 0; font: 400 22px/1.2 var(--head); color: var(--kumkum); }
+.lib { max-width: 1120px; margin: 0 auto; padding: 16px 18px 48px; }
+.lib-tabs { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.lib-tabs a { padding: 10px 14px; text-decoration: none; color: var(--mitti); font-weight: 600; border-bottom: 3px solid transparent; }
+.lib-tabs a[aria-current] { color: var(--kumkum); border-color: var(--sindoor); }
+.lib-search { display: flex; gap: 8px; margin: 16px 0; max-width: 520px; }
+.lib-search input[type=search] { flex: 1; min-width: 0; padding: 9px 16px; border: 1.5px solid var(--line); border-radius: 999px; background: var(--page); }
+.lib-note, .lib-sub { color: var(--mitti); font-size: 15px; margin: 0 0 12px; }
+.lib-empty { color: var(--mitti); padding: 28px 0; }
+.lib-group { margin: 22px 0 30px; }
+.lib-group h2, .lib-group h3, .lib-part { margin: 0 0 8px; font: 400 20px/1.3 var(--head); color: var(--kumkum); overflow-wrap: anywhere; }
+.lib-part { font-size: 23px; margin-top: 26px; }
+.tiles { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.tiles.wide { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 22px 18px; margin-top: 18px; }
+.tile { min-width: 0; }
+.thumb { display: grid; place-items: center; aspect-ratio: 3 / 4; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-s); overflow: hidden; }
+.thumb img { width: 100%; height: 100%; object-fit: contain; }
+.thumb.doc { font: 600 22px/1 var(--body); text-decoration: none; }
+.tile-title { margin: 8px 0 0; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.tile-note { margin: 2px 0 0; font-size: 14.5px; line-height: 1.4; color: var(--mitti); overflow-wrap: anywhere; }
+.lib-name form { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; margin-top: 10px; }
+.lib-name label { display: grid; gap: 3px; font-size: 14.5px; color: var(--mitti); min-width: 0; overflow-wrap: anywhere; }
+.lib-name input { padding: 6px 12px; border: 1.5px solid var(--line); border-radius: var(--r-s); background: var(--page); color: var(--kajal); }

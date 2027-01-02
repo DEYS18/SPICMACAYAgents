@@ -21,11 +21,16 @@ class ConversationState:
         self.uploads = data.get('uploads') or {'program_photos': [], 'poster': None}
         self.user = data.get('user') or {}
         self.batch = data.get('batch')
+        self.capability = data.get('capability')      # the capability in use (skill_library/<name>)
+        self.said = data.get('said')                  # a date and time said before there was an event (agents/turn.py)
+        self.title = data.get('title')                # a name the coordinator gave this conversation
+        self.auto_title = data.get('auto_title')
         self.created_at = data.get('created_at') or time.time()
 
     def to_dict(self):
         return {'id': self.id, 'history': self.history[-120:], 'draft': self.draft.to_dict(), 'language': self.language,
                 'pending': self.pending, 'awaiting': self.awaiting, 'uploads': self.uploads, 'user': self.user, 'batch': self.batch,
+                'capability': self.capability, 'said': self.said, 'title': self.title, 'auto_title': self.auto_title,
                 'created_at': self.created_at}
 
     def _expire(self):

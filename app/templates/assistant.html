@@ -39,6 +39,7 @@
         <label class="menu-row"><input type="checkbox" id="pref-handsfree"> Hands-free: listen again after each reply</label>
         <label class="menu-row"><input type="checkbox" id="pref-review"> Let me check voice text before it is sent</label>
         <hr>
+        <a class="menu-row" href="{{ app_root() }}assistant/library">Library: artists, posters, finance</a>
         {% if portal_url %}<a class="menu-row" href="{{ portal_url }}">Back to the portal</a>{% endif %}
         <a class="menu-row" href="{{ app_root() }}assistant/classic">Original screen</a>
         {% if is_admin %}<a class="menu-row" href="{{ app_root() }}admin">Admin console</a>{% endif %}
@@ -83,6 +84,9 @@
           <button type="button" data-kind="posters_batch" data-accept="image/*" data-multiple="1">Several posters at once <span>File the APRs for many past programs together</span></button>
           <button type="button" data-kind="poster" data-accept="image/*">Program poster <span>Reads the details into the draft</span></button>
           <button type="button" data-kind="artist_photo" data-accept="image/*">Main artist's photo <span>Used on posters and kept for next time</span></button>
+          <button type="button" data-kind="bio_material" data-accept=".docx,.pdf,.txt,image/*">Artist's bio-data <span>Word, PDF or a photo of the page, for a profile poster or a bio</span></button>
+          <button type="button" data-kind="profile_photo" data-accept="image/*" data-multiple="1">Photos for a profile poster <span>One to three clear photos of the artist</span></button>
+          <button type="button" data-kind="bill" data-accept="image/jpeg,image/png,image/webp,.pdf" data-multiple="1">Bills for an APR <span>Receipts to be reimbursed: photos or PDFs, up to 10 MB each</span></button>
           <button type="button" data-kind="stops" data-accept=".csv,.xlsx">Circuit list <span>CSV or Excel: Date, Institution, City, Time, Contribution</span></button>
           <button type="button" data-kind="cheque" data-accept="image/*">Cancelled cheque <span>Bank details are read and shown to you first</span></button>
           <button type="button" data-kind="program_photo" data-accept="image/*" data-multiple="1">Program photos <span>Sent with the APR email</span></button>

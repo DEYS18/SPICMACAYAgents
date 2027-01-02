@@ -33,6 +33,8 @@ S, I, B = {'type': 'string'}, {'type': 'integer'}, {'type': 'boolean'}
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUIDELINES_PDF = os.path.join(APP_DIR, 'static', 'guidelines', 'event_institution_guidelines.pdf')
 IFSC_RE = re.compile(r'[A-Z]{4}0[A-Z0-9]{6}')
+# Words that say nothing about which program it is
+FILLER_WORDS = {'the', 'and', 'for', 'with', 'from', 'at', 'in', 'by', 'of', 'on', 'a', 'program', 'programme', 'programs', 'event', 'events', 'apr', 'no', 'no.', 'number'}
 
 
 def _stamp():
@@ -830,7 +832,7 @@ def vision_json(ctx, image_b64, mime, prompt):
     if not client:
         return None, 'The AI service is not configured (OPENAI_API_KEY), so images cannot be read.'
     from app.agents import llm
-    model = ctx.setting('assistant.vision_model', 'gpt-4o')
+    model = ctx.setting('assistant.vision_model', 'gpt-5.6-sol')
     try:
         res = llm.complete(client, model=model, temperature=0, json_mode=True, api=ctx.setting('assistant.api', 'auto'),
                            effort=ctx.setting('assistant.vision_reasoning_effort', 'medium'),
@@ -975,6 +977,8 @@ def read_cheque(ctx, image_b64, mime, target):
     branch = data.get('branch') or (info or {}).get('BRANCH')
     fname = ctx.s.files.save('cheques', f"cheque_{target.get('entity', 'artist')}_{target.get('id', 'x')}_{_stamp()}.jpg",
                              base64.b64decode(image_b64))
+    from app.services.media_library import record
+    record(ctx, 'cheque', 'cheques', fname, artist_id=target.get('id'), artist_name=target.get('name') or data.get('account_holder'))
     cid = ctx.state.new_confirmation('bank_details', entity=target.get('entity', 'artist'), entity_id=target.get('id'),
                                      name=target.get('name'), bank_name=bank, account_number=acc, ifsc=code, cheque_file=fname)
     ctx.ui.cards.append({'type': 'bank_proposal', 'confirmation_id': cid, 'title': f"Bank details for {target.get('name') or 'this record'}",
@@ -1072,8 +1076,18 @@ class LookupsSkill(Skill):
     def list_programs(self, ctx, **filters):
         if not ctx.s.event_service:
             return {'ok': False, 'error': 'No database connection.'}
-        rows = ctx.s.event_service.search_events({k: v for k, v in filters.items() if v}) or []
-        return {'ok': True, 'count': len(rows), 'programs': [
+        q = {k: v for k, v in filters.items() if v}
+        find = lambda text: ctx.s.event_service.search_events({**q, 'search': text}) or []
+        words = [w for w in dict.fromkeys(re.split(r'[\s,;:()/&#-]+', str(q.get('search') or '').lower())) if w and w not in FILLER_WORDS]
+        rows, note = (find(' '.join(words)) if words else ctx.s.event_service.search_events({k: v for k, v in q.items() if k != 'search'}) or []), {}
+        if not rows and len(words) > 1:      # no program has every word ("IIT" may be written out): the ones with the most words first
+            hits = {}
+            for w in [w for w in words if len(w) > 2][:6]:
+                for r in {r.get('id'): r for r in find(w)}.values():     # a program with two APR rows counts once
+                    hits.setdefault(r.get('id'), [0, r])[0] += 1
+            rows = [r for _, r in sorted(hits.values(), key=lambda h: -h[0])]
+            note = {'note': 'No program matches every word. These match some of them, the closest first: check with the coordinator which one is meant.'} if rows else {}
+        return {'ok': True, 'count': len(rows), **note, 'programs': [
             {'event_id': r.get('id'), 'date': str(r.get('start_date') or ''), 'title': r.get('title'), 'artist': r.get('artist_name'),
              'institution': r.get('institution_name'), 'city': r.get('city'), 'status': r.get('event_status'),
              'apr': r.get('apr_request_id')} for r in rows[:15]]}

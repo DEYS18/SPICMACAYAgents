@@ -25,7 +25,7 @@
   const TYPE_LABEL = { single: 'Single program', virasat: 'Virasat', circuit: 'Circuit' };
   const ROLE_LABEL = { main: 'Main', accompanying: 'Accompanying', filer: 'Filing', 'co-coordinator': 'Co-coordinator' };
   const STATUS = { ready: 'Ready', needs_email: 'Needs email', needs_amount: 'Needs amount', skipped: 'Not needed' };
-  const UPLOAD_LABEL = { poster: 'Program poster', artist_photo: 'Artist photo', cheque: 'Cancelled cheque', program_photo: 'Program photo', stops: 'Circuit list', auto: 'File' };
+  const UPLOAD_LABEL = { poster: 'Program poster', artist_photo: 'Artist photo', cheque: 'Cancelled cheque', program_photo: 'Program photo', stops: 'Circuit list', bio_material: 'Bio-data', profile_photo: 'Photo for the profile poster', bill: 'Bill', auto: 'File' };
 
   // ── server ──────────────────────────────────────────────────────────────
   async function api(path, body) {
@@ -267,7 +267,7 @@
       card(c.title, rows, [btn]);
     } else if (c.type === 'upload') {
       card(c.title, el('div', { class: 'drop' }, el('p', {}, c.subtitle || ''),
-        el('button', { class: 'btn primary', type: 'button', onclick: () => pickFile(c.kind, 'image/*', c.target) }, c.kind === 'cheque' ? 'Take or choose a photo' : 'Choose a photo')));
+        el('button', { class: 'btn primary', type: 'button', onclick: () => pickFile(c.kind, c.accept || 'image/*', c.target) }, c.kind === 'cheque' ? 'Take or choose a photo' : 'Choose a photo')));
     } else if (c.type === 'web_result') {
       card(c.title || 'From the web', [el('p', {}, el('em', {}, 'Found on ' + (c.source || 'the web') + '. Please check before using it.')),
         c.description ? el('p', {}, c.description) : null, c.extract ? el('p', {}, c.extract) : null,
@@ -278,7 +278,7 @@
         c.url ? el('p', {}, el('a', { href: c.url, target: '_blank', rel: 'noopener' }, 'Open the source')) : null]);
     } else if (c.type === 'bank_proposal') {
       const dl = el('dl', { class: 'facts' });
-      Object.entries(c.fields || {}).forEach(([k, v]) => dl.append(el('dt', {}, k), el('dd', {}, v || '-')));
+      (Array.isArray(c.fields) ? c.fields : Object.entries(c.fields || {})).forEach(([k, v]) => dl.append(el('dt', {}, k), el('dd', {}, v || '-')));
       card(c.title, [dl, (c.problems || []).length ? el('ul', { class: 'warnings' }, c.problems.map(p => el('li', {}, p))) : null],
         [el('button', { class: 'btn primary', type: 'button', onclick: once(() => action('confirm', { confirmation_id: c.confirmation_id }, S.aiReady)) }, c.button)]);
     }
@@ -582,7 +582,7 @@
     addMsg('user', (UPLOAD_LABEL[kind] || 'File') + ': ' + file.name);
     setBusy(true); typing(true);
     try {
-      const data = isImage ? await downscale(file, 1800) : await readDataURL(file);
+      const data = isImage ? await downscale(file, kind === 'profile_photo' ? 3000 : 1800) : await readDataURL(file);
       renderTurn(await api('/upload', { kind, data, mime: isImage ? 'image/jpeg' : file.type, filename: file.name, target: target || {} }));
     } catch (e) { typing(false); toast(e.message); }
     finally { setBusy(false); }
@@ -591,11 +591,28 @@
   // ── setup ───────────────────────────────────────────────────────────────
   function autosize() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 150) + 'px'; sendBtn.hidden = !input.value.trim(); }
   function show(menuSel, btnSel, v) { $(menuSel).hidden = !v; $(btnSel).setAttribute('aria-expanded', String(v)); }
+  // The + menu opens on the side of the message box with more room, never taller than that room (the rest scrolls), in two columns
+  // when one does not fit. The same rule as the portal's attach-menu.ts.
+  function placeAttachMenu() {
+    const menu = $('#attach-menu');
+    if (menu.hidden) return;
+    menu.classList.remove('two', 'below');
+    const box = $('#composer').getBoundingClientRect(), area = $('#conversation').getBoundingClientRect();
+    const screen = window.visualViewport ? window.visualViewport.height : window.innerHeight, height = menu.scrollHeight;
+    const above = box.top - Math.max(0, area.top) - 16, below = Math.min(screen, area.bottom) - box.bottom - 16;
+    const two = height > Math.max(above, below) && box.width >= 560, needed = two ? height / 2 + 40 : height;
+    const up = above >= needed || above >= below;
+    menu.classList.toggle('two', two);
+    menu.classList.toggle('below', !up);
+    menu.style.maxHeight = Math.max(120, Math.floor(up ? above : below)) + 'px';
+    menu.scrollTop = 0;
+  }
   function setupComposer() {
     $('#composer').addEventListener('submit', e => { e.preventDefault(); send(input.value); });
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(input.value); } });
     input.addEventListener('input', autosize);
-    $('#btn-attach').addEventListener('click', () => show('#attach-menu', '#btn-attach', $('#attach-menu').hidden));
+    $('#btn-attach').addEventListener('click', () => { show('#attach-menu', '#btn-attach', $('#attach-menu').hidden); placeAttachMenu(); });
+    window.addEventListener('resize', placeAttachMenu);
     $('#attach-menu').addEventListener('click', e => {
       const b = e.target.closest('button[data-kind]');
       if (!b) return;
@@ -850,19 +867,31 @@
       el('span', { class: 'sc-t' }, rc.label, rc.new ? el('em', { class: 'sc-new' }, 'New') : null),
       rc.hint ? el('span', { class: 'sc-h' }, rc.hint) : null)));
   }
+  // The session list: every conversation of this coordinator, with the kind of work it was and a way to rename it.
+  function resume(c) { return async () => { try { boot(await api('/start', { resume_id: c.id, language: prefs.lang })); } catch (e) { toast(e.message); } }; }
+  async function renameSession(c) {
+    const title = window.prompt('Name this conversation', c.title || '');
+    if (title === null) return;
+    try { const r = await api('/conversations/' + encodeURIComponent(c.id) + '/rename', { title }); renderRecent(r.recent || []); } catch (e) { toast(e.message); }
+  }
   function renderRecent(list) {
     $('#recent-wrap').hidden = !list.length;
     const rw = $('#rail-recent-wrap');
     if (rw) rw.hidden = !list.length;
     [$('#recent'), $('#rail-recent')].filter(Boolean).forEach(ul => {
       ul.innerHTML = '';
-      list.slice(0, ul.id === 'rail-recent' ? 5 : 20).forEach(c => ul.append(el('li', {}, el('button', { type: 'button', onclick: async () => { try { boot(await api('/start', { resume_id: c.id, language: prefs.lang })); } catch (e) { toast(e.message); } } },
-        el('strong', {}, c.title), el('span', {}, [TYPE_LABEL[c.program_type], c.events ? c.events + ' event(s)' : '', c.apr ? 'APR ' + c.apr : ''].filter(Boolean).join(', '))))));
+      list.slice(0, ul.id === 'rail-recent' ? 8 : 30).forEach(c => {
+        const sub = [c.capability ? String(c.capability).replace(/-/g, ' ') : TYPE_LABEL[c.program_type], c.events ? c.events + ' event(s)' : '', c.apr ? 'APR ' + c.apr : ''].filter(Boolean).join(', ');
+        ul.append(el('li', { class: 'recent-row' + (c.id === S.convId ? ' is-current' : '') },
+          el('button', { type: 'button', onclick: resume(c) }, el('strong', {}, c.title), el('span', {}, sub)),
+          el('button', { type: 'button', class: 'recent-rename', 'aria-label': 'Rename ' + c.title, title: 'Rename', onclick: () => renameSession(c) }, '\u270E')));
+      });
     });
   }
   function startRecipe(rc) { addMsg('user', rc.label); action('start_recipe', { key: rc.key }, true); }
   function boot(r) {
     S.aiReady = !!r.ai_ready; S.voiceCaps = r.voice || {}; S.recipes = r.recipes || [];
+    S.convId = r.conversation_id || null;
     $('#ai-status').hidden = S.aiReady;
     msgs.innerHTML = '';
     choices.length = taps.length = 0; hold(false);

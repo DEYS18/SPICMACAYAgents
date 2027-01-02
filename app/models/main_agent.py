@@ -54,7 +54,7 @@ class ConversationalAgent:
             logger.info("Initializing SPIC MACAY Agent...")
             self.agent = SPICMacayAgent(
                 api_key=api_key,
-                model=os.getenv("OPENAI_MODEL", "gpt-4o"),
+                model=os.getenv("OPENAI_MODEL", "gpt-5.6-sol"),
                 db_validator=db_validator,
                 event_service=event_service,
                 notification_service=notification_service

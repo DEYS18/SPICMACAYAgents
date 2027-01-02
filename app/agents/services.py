@@ -16,7 +16,7 @@ class Services:
         self.enricher, self.llm_factory, self.voice, self.poster = enricher, llm_factory, voice, poster
         self.config = config or {}
         self.hooks = defaultdict(list)
-        self.registry = self.orchestrator = self.store = None
+        self.registry = self.orchestrator = self.store = self.library = None
 
     def setting(self, key, default=None):
         return self.gov.get_setting(key, default)
@@ -95,6 +95,8 @@ def finish(s):
     from app.agents.orchestrator import Orchestrator
     from app.agents.state import StateStore
     from app.skills import build_registry
+    from app.skills.library import Library
+    s.library = Library()
     s.registry = build_registry()
     s.orchestrator = Orchestrator(s, s.registry)
     s.store = StateStore(s.gov, s.setting)

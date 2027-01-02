@@ -8,7 +8,7 @@ import hashlib
 import json
 import logging
 
-from app.agents import llm, prompts
+from app.agents import llm, prompts, turn
 from app.skills.base import SkillContext
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,12 @@ def _clip(s, n=6000):
     return s if len(s) <= n else s[:n] + '... (truncated)'
 
 
+def _capability(services, state):
+    """The capability in use, for the screen's label: {name, title} or None."""
+    it = services.library.get(getattr(state, 'capability', None)) if getattr(services, 'library', None) else None
+    return {'name': it['name'], 'title': it['title']} if it else None
+
+
 class Orchestrator:
     def __init__(self, services, registry):
         self.s, self.registry = services, registry
@@ -36,12 +42,14 @@ class Orchestrator:
         d = state.draft
         return {'reply': reply, 'draft': d.to_dict(), 'issues': d.issues(), 'progress': d.progress(),
                 'ui': ctx.ui.to_dict(), 'suggestions': prompts.suggestions(self.s, state),
-                'conversation_id': state.id, 'language': state.language}
+                'conversation_id': state.id, 'language': state.language,
+                'capability': _capability(self.s, state)}
 
     def run_turn(self, state, user_text=None, actor=None, ui=None):
         ctx = SkillContext(self.s, state, actor=actor, via='llm', ui=ui)
         if user_text:
             state.history.append({'role': 'user', 'content': user_text})
+            turn.on_message(self.s, state, user_text)
         client = self.s.llm()
         if client is None:
             reply = ('The AI service is not set up on this server yet (OPENAI_API_KEY). You can still fill in the draft '
@@ -49,7 +57,7 @@ class Orchestrator:
             state.history.append({'role': 'assistant', 'content': reply})
             return self.result(state, ctx, reply)
         tools = self.registry.tool_specs(self.s)
-        model = self.s.setting('assistant.model', 'gpt-4o')
+        model = self.s.setting('assistant.model', 'gpt-5.6-sol')
         api = self.s.setting('assistant.api', 'auto')
         effort = self.s.setting('assistant.reasoning_effort', 'low')
         temperature = float(self.s.setting('assistant.temperature', 0.3))
@@ -89,7 +97,9 @@ class Orchestrator:
                 except json.JSONDecodeError:
                     result = {'ok': False, 'error': 'The arguments were not valid JSON.'}
                 else:
+                    turn.leave_finished_capability(self.s, state, c['name'])
                     result = self.registry.execute(c['name'], args, ctx)
+                    turn.fill_said(state)
                 logger.info('tool %s -> %s', c['name'], 'ok' if result.get('ok', True) else result.get('error'))
                 out = _clip(json.dumps(result, default=str, ensure_ascii=False))
                 state.history.append({'role': 'tool', 'tool_call_id': c['id'], 'content': out})

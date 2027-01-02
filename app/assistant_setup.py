@@ -22,10 +22,12 @@ def register_assistant(app, services):
     from app.core.auth import auth_mode, bp as auth_bp, current_user, is_admin, require_assistant
     from app.routes.admin import bp as admin_bp
     from app.routes.assistant_api import bp as api_bp
+    from app.routes.library import bp as library_bp
     app.extensions['spicmacay'] = services
     app.register_blueprint(auth_bp)
     app.register_blueprint(api_bp, url_prefix='/api/assistant')
     app.register_blueprint(admin_bp)
+    app.register_blueprint(library_bp)
 
     @app.route('/assistant/new')          # the earlier preview address still works
     @app.route('/assistant')

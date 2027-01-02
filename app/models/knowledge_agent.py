@@ -202,7 +202,7 @@ WHAT YOU MUST NOT CHANGE:
 class KnowledgeAgent:
     """One document-grounded agent (e.g. Convention or Movement)."""
 
-    def __init__(self, api_key: str, rag_service, config: Dict, model: str = "gpt-4o"):
+    def __init__(self, api_key: str, rag_service, config: Dict, model: str = "gpt-5.6-sol"):
         from openai import OpenAI
         self.client = OpenAI(api_key=api_key)
         self.rag = rag_service
@@ -340,7 +340,7 @@ class KnowledgeAgent:
             }
 
 
-def build_knowledge_agents(api_key: str, rag_service, model: str = "gpt-4o") -> Dict[str, KnowledgeAgent]:
+def build_knowledge_agents(api_key: str, rag_service, model: str = "gpt-5.6-sol") -> Dict[str, KnowledgeAgent]:
     """Instantiate every agent in the registry. Returns {key: KnowledgeAgent}."""
     return {
         key: KnowledgeAgent(api_key, rag_service, cfg, model=model)
